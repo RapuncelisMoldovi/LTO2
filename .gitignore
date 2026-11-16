@@ -23,6 +23,9 @@ debug-*.log
 *.pdf
 *.xlsx
 
+# Нормы снабжения по умолчанию — часть приложения
+!default_data/*.xlsx
+
 # IDE
 .vscode/
 .idea/

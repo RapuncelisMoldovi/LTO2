@@ -1,5 +1,6 @@
 import sys
 import os
+import re
 import copy
 import logging
 import sqlite3
@@ -12,10 +13,17 @@ from database import (
     NOMENCLATURE_CATEGORIES,
     NOMENCLATURE_CATEGORY_FLIGHT,
     normalize_nomenclature_category,
+    SUPPLY_NORMS,
+    SUPPLY_NORM_TITLES,
+    CLIMATES,
+    normalize_supply_norm,
+    normalize_climate,
+    PROTECTED_UNIT_NAME,
     _export_journal_excel,
     _export_journal_pdf,
     _export_stock_excel,
     _export_stock_pdf,
+    _export_person_cards_pdf,
 )
 
 from PyQt6.QtCore import Qt, QRectF, QSize, QDate, QTimer, QSettings, QRegularExpression
@@ -806,7 +814,7 @@ class NomenclatureTab(QWidget):
         self.tree.clear()
         cat = normalize_nomenclature_category(self.category_combo.currentText())
         for row in self.db.get_nomenclature_tree_data(category=cat):
-            top = QTreeWidgetItem(self.tree)
+            top = _CodeSortTreeItem(self.tree)
             top.setText(0, row["base_code"])
             top.setText(1, row["name"])
             top.setText(2, "")
@@ -823,7 +831,7 @@ class NomenclatureTab(QWidget):
                 top.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicator)
             else:
                 for v in size_variants:
-                    child = QTreeWidgetItem(top)
+                    child = _CodeSortTreeItem(top)
                     child.setText(0, v["full_code"])
                     child.setText(1, "")
                     child.setText(2, _size_display(v["size_name"]))
@@ -1093,6 +1101,36 @@ class OperationDetailDialog(QDialog):
         self.was_reversed = True
         QMessageBox.information(self, "Успех", f"Операция отменена: {u} ед. ({n} поз.).")
         self.accept()
+
+
+def _natural_sort_key(text: str) -> tuple:
+    """Ключ «естественной» сортировки: цифровые фрагменты сравниваются как числа
+    (1776184602 < 1776184610), текстовые — без учёта регистра."""
+    key: list[tuple] = []
+    for part in re.split(r"(\d+)", text or ""):
+        if part.isdigit():
+            key.append((0, int(part), ""))
+        else:
+            key.append((1, 0, part.casefold()))
+    return tuple(key)
+
+
+class _CodeSortTreeItem(QTreeWidgetItem):
+    """Узел дерева: сортировка по текущей колонке с числовым порядком в н/н."""
+
+    def __lt__(self, other: QTreeWidgetItem) -> bool:
+        tree = self.treeWidget()
+        col = tree.sortColumn() if tree is not None else 0
+        return _natural_sort_key(self.text(col)) < _natural_sort_key(other.text(col))
+
+
+class _CodeSortTableItem(QTableWidgetItem):
+    """Ячейка таблицы: сортировка по н/н как по числам, а не по тексту."""
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, QTableWidgetItem):
+            return NotImplemented
+        return _natural_sort_key(self.text()) < _natural_sort_key(other.text())
 
 
 class _IntSortTableItem(QTableWidgetItem):
@@ -2149,7 +2187,7 @@ class OperationsTab(QWidget):
 
         for i, row in enumerate(rows):
             self.results_table.insertRow(i)
-            self.results_table.setItem(i, 0, QTableWidgetItem(row["full_code"] or ""))
+            self.results_table.setItem(i, 0, _CodeSortTableItem(row["full_code"] or ""))
             self.results_table.setItem(i, 1, QTableWidgetItem(row["item_name"] or ""))
             self.results_table.setItem(i, 2, QTableWidgetItem(_size_display(row["size_name"])))
 
@@ -2199,7 +2237,7 @@ class OperationsTab(QWidget):
         self.results_table.setRowCount(0)
         for i, row in enumerate(visible_rows):
             self.results_table.insertRow(i)
-            self.results_table.setItem(i, 0, QTableWidgetItem(row["full_code"] or ""))
+            self.results_table.setItem(i, 0, _CodeSortTableItem(row["full_code"] or ""))
             self.results_table.setItem(i, 1, QTableWidgetItem(row["item_name"] or ""))
             self.results_table.setItem(i, 2, QTableWidgetItem(_size_display(row["size_name"])))
             stock_val = row["stock_value"]
@@ -3037,7 +3075,7 @@ class StockTab(QWidget):
         # Есть ли реальный размерный ряд (не только «Без размера»)
         has_sizes = len(details) > 1 or (len(details) == 1 and (details[0]["size_name"] or "").upper() not in ("UNI", "БЕЗ РАЗМЕРА"))
 
-        top = QTreeWidgetItem(parent) if parent is not None else QTreeWidgetItem(self.tree)
+        top = _CodeSortTreeItem(parent) if parent is not None else _CodeSortTreeItem(self.tree)
         top.setText(0, row["base_code"])
         top.setText(1, row["item_name"])
         top.setText(2, "")
@@ -3052,7 +3090,7 @@ class StockTab(QWidget):
             # Полный код в строке изделия — базовый, т.к. S/N могут быть разных размеров
             top.setText(0, row["base_code"])
             for sn_row in serials:
-                sn_node = QTreeWidgetItem(top)
+                sn_node = _CodeSortTreeItem(top)
                 sn_node.setText(0, sn_row["full_code"])
                 sn_disp = sn_row["factory_sn"]
                 my_s = sn_row["manufacture_year"]
@@ -3089,7 +3127,7 @@ class StockTab(QWidget):
             for d in details:
                 if d["stock_value"] == 0:
                     continue
-                child = QTreeWidgetItem(top)
+                child = _CodeSortTreeItem(top)
                 child.setText(0, d["full_code"])
                 child.setText(1, "")
                 child.setText(2, _size_display(d["size_name"]))
@@ -3300,6 +3338,13 @@ class UnitsTab(QWidget):
             return
         unit_id = item.data(Qt.ItemDataRole.UserRole)
         name = item.text()
+        if name == PROTECTED_UNIT_NAME:
+            QMessageBox.information(
+                self,
+                "Подразделения",
+                f"«{PROTECTED_UNIT_NAME}» — системное подразделение, его нельзя удалить.",
+            )
+            return
         reply = QMessageBox.question(
             self,
             "Подтверждение",
@@ -3342,6 +3387,1045 @@ class _FluentPage(QWidget):
         lay.addWidget(self.page_title)
         lay.addWidget(content, 1)
         self.content = content
+
+
+class PersonDialog(QDialog):
+    """Карточка человека: звание, ФИО, норма снабжения, приказы, антропометрия."""
+
+    def __init__(self, db: "DatabaseManager", parent=None, edit_person_id: int | None = None):
+        super().__init__(parent)
+        self.db = db
+        self.edit_person_id = edit_person_id
+        self.setWindowTitle("Редактировать" if edit_person_id else "Добавить в личный состав")
+        self.resize(430, 0)
+        self._build_ui()
+        if edit_person_id:
+            row = self.db.get_person(edit_person_id)
+            if row:
+                self.rank_edit.setText(row["rank"] or "")
+                self.last_edit.setText(row["last_name"] or "")
+                self.first_edit.setText(row["first_name"] or "")
+                self.patr_edit.setText(row["patronymic"] or "")
+                self.subdiv_edit.setText(row["subdivision"] or "")
+                norm = normalize_supply_norm(row["supply_norm"])
+                idx = SUPPLY_NORMS.index(norm)
+                self.norm_combo.setCurrentIndex(idx)
+                self.enroll_edit.setText(row["order_enroll"] or "")
+                self.exclude_edit.setText(row["order_exclude"] or "")
+                self.cert_edit.setText(row["certificate"] or "")
+                self.height_edit.setText("" if row["height"] is None else str(int(row["height"])))
+                self.neck_edit.setText("" if row["neck"] is None else str(row["neck"]))
+                self.chest_edit.setText("" if row["chest"] is None else str(row["chest"]))
+                self.headwear_edit.setText(row["headwear"] or "")
+                self.footwear_edit.setText(row["footwear"] or "")
+                self.clothing_edit.setText(row["clothing_size"] or "")
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.rank_edit = LineEdit()
+        self.rank_edit.setPlaceholderText("например, ст. лейтенант")
+        self.last_edit = LineEdit()
+        self.first_edit = LineEdit()
+        self.patr_edit = LineEdit()
+        self.subdiv_edit = LineEdit()
+        self.subdiv_edit.setPlaceholderText("например, 2 АЭ")
+
+        self.norm_combo = ComboBox()
+        for n in SUPPLY_NORMS:
+            self.norm_combo.addItem(SUPPLY_NORM_TITLES.get(n, n))
+
+        self.enroll_edit = LineEdit()
+        self.enroll_edit.setPlaceholderText("номер и дата, напр. 52 от 12.02.24")
+        self.exclude_edit = LineEdit()
+        self.exclude_edit.setPlaceholderText("номер и дата (если исключён)")
+        self.cert_edit = LineEdit()
+        self.cert_edit.setPlaceholderText("номер и дата справки")
+
+        self.height_edit = LineEdit()
+        self.height_edit.setPlaceholderText("см")
+        self.neck_edit = LineEdit()
+        self.chest_edit = LineEdit()
+        self.headwear_edit = LineEdit()
+        self.footwear_edit = LineEdit()
+        self.clothing_edit = LineEdit()
+        self.clothing_edit.setPlaceholderText("например, 46/4")
+
+        form.addRow(_fluent_caption_label("Воинское звание:*", self.rank_edit), self.rank_edit)
+        form.addRow(_fluent_caption_label("Фамилия:*", self.last_edit), self.last_edit)
+        form.addRow(_fluent_caption_label("Имя:*", self.first_edit), self.first_edit)
+        form.addRow(_fluent_caption_label("Отчество:*", self.patr_edit), self.patr_edit)
+        form.addRow(_fluent_caption_label("Подразделение:*", self.subdiv_edit), self.subdiv_edit)
+        form.addRow(_fluent_caption_label("Норма снабжения:*", self.norm_combo), self.norm_combo)
+        form.addRow(_fluent_caption_label("Приказ о зачислении:*", self.enroll_edit), self.enroll_edit)
+        form.addRow(_fluent_caption_label("Приказ об исключении:", self.exclude_edit), self.exclude_edit)
+        form.addRow(_fluent_caption_label("Справка:", self.cert_edit), self.cert_edit)
+        form.addRow(_fluent_caption_label("Рост:", self.height_edit), self.height_edit)
+        form.addRow(_fluent_caption_label("Окружность шеи:", self.neck_edit), self.neck_edit)
+        form.addRow(_fluent_caption_label("Окружность груди:", self.chest_edit), self.chest_edit)
+        form.addRow(_fluent_caption_label("Головной убор:", self.headwear_edit), self.headwear_edit)
+        form.addRow(_fluent_caption_label("Обувь:", self.footwear_edit), self.footwear_edit)
+        form.addRow(_fluent_caption_label("Размер одежды:", self.clothing_edit), self.clothing_edit)
+        layout.addLayout(form)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+        self.cancel_btn = PushButton("Отмена")
+        self.ok_btn = PrimaryPushButton("Сохранить")
+        self.ok_btn.setDefault(True)
+        btn_layout.addWidget(self.cancel_btn)
+        btn_layout.addWidget(self.ok_btn)
+        layout.addLayout(btn_layout)
+
+        self.ok_btn.clicked.connect(self._on_accept)
+        self.cancel_btn.clicked.connect(self.reject)
+
+    @staticmethod
+    def _parse_num(text: str):
+        s = (text or "").strip().replace(",", ".")
+        if not s:
+            return None
+        try:
+            f = float(s)
+            return int(f) if f.is_integer() else f
+        except ValueError:
+            return None
+
+    def _on_accept(self):
+        required = (
+            (self.rank_edit, "Воинское звание"),
+            (self.last_edit, "Фамилия"),
+            (self.first_edit, "Имя"),
+            (self.patr_edit, "Отчество"),
+            (self.subdiv_edit, "Подразделение"),
+            (self.enroll_edit, "Приказ о зачислении"),
+        )
+        missing = [title for edit, title in required if not edit.text().strip()]
+        if missing:
+            QMessageBox.warning(
+                self, "Обязательные поля",
+                "Не заполнены обязательные поля:\n" + "\n".join(f"• {t}" for t in missing),
+            )
+            return
+        self.accept()
+
+    def get_data(self) -> dict:
+        return {
+            "rank": self.rank_edit.text().strip(),
+            "last_name": self.last_edit.text().strip(),
+            "first_name": self.first_edit.text().strip(),
+            "patronymic": self.patr_edit.text().strip(),
+            "subdivision": self.subdiv_edit.text().strip(),
+            "supply_norm": SUPPLY_NORMS[self.norm_combo.currentIndex()],
+            "order_enroll": self.enroll_edit.text().strip(),
+            "order_exclude": self.exclude_edit.text().strip(),
+            "certificate": self.cert_edit.text().strip(),
+            "height": self._parse_num(self.height_edit.text()),
+            "neck": self._parse_num(self.neck_edit.text()),
+            "chest": self._parse_num(self.chest_edit.text()),
+            "headwear": self.headwear_edit.text().strip(),
+            "footwear": self.footwear_edit.text().strip(),
+            "clothing_size": self.clothing_edit.text().strip(),
+        }
+
+
+class PersonOperationDialog(QDialog):
+    """Выдача человеку (списание со склада) или сдача (возврат на склад по 2-й категории)."""
+
+    def __init__(self, db: "DatabaseManager", person, mode: str, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.person = person
+        self.mode = mode  # "ISSUE" | "RETURN"
+        fio = " ".join(x for x in (person["last_name"], person["first_name"], person["patronymic"]) if x)
+        self.setWindowTitle(("Выдача имущества — " if mode == "ISSUE" else "Сдача имущества — ") + fio)
+        self.resize(720, 480)
+        self._build_ui()
+        self._reload_rows()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        if self.mode == "ISSUE":
+            self.search_edit = LineEdit()
+            self.search_edit.setPlaceholderText("Название или Н/Н…")
+            self.search_edit.textChanged.connect(lambda _: self._reload_rows())
+            layout.addWidget(self.search_edit)
+
+        self.table = _create_fluent_table(self, 5)
+        if self.mode == "ISSUE":
+            self.table.setHorizontalHeaderLabels(["Код", "Название", "Размер", "Тип", "Наличие"])
+        else:
+            self.table.setHorizontalHeaderLabels(["Код", "Название", "Размер", "S/N", "Числится"])
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for c in range(2, 5):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        layout.addWidget(self.table, 1)
+
+        self.qty_spin = SpinBox()
+        self.qty_spin.setRange(1, 9999)
+        form.addRow(_fluent_caption_label("Количество:", self.qty_spin), self.qty_spin)
+
+        self.sn_combo = ComboBox()
+        self.sn_label = _fluent_caption_label("Заводской номер:", self.sn_combo)
+        form.addRow(self.sn_label, self.sn_combo)
+
+        self.doc_edit = LineEdit()
+        self.doc_edit.setText("Выдача ЛС" if self.mode == "ISSUE" else "Сдача ЛС (2 кат.)")
+        form.addRow(_fluent_caption_label("Документ:", self.doc_edit), self.doc_edit)
+        layout.addLayout(form)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+        self.cancel_btn = PushButton("Отмена")
+        self.ok_btn = PrimaryPushButton("Выдать" if self.mode == "ISSUE" else "Принять сдачу")
+        self.ok_btn.setDefault(True)
+        btn_layout.addWidget(self.cancel_btn)
+        btn_layout.addWidget(self.ok_btn)
+        layout.addLayout(btn_layout)
+        self.ok_btn.clicked.connect(self._on_accept)
+        self.cancel_btn.clicked.connect(self.reject)
+
+    def _reload_rows(self):
+        self.table.setRowCount(0)
+        self._rows: list[dict] = []
+        if self.mode == "ISSUE":
+            text = self.search_edit.text() if hasattr(self, "search_edit") else ""
+            for r in self.db.search_variants(text, only_in_stock=True):
+                self._rows.append(dict(r))
+        else:
+            for h in self.db.get_person_holdings(int(self.person["id"])):
+                self._rows.append(dict(h))
+        for i, r in enumerate(self._rows):
+            self.table.insertRow(i)
+            self.table.setItem(i, 0, _CodeSortTableItem(r["full_code"] or ""))
+            self.table.setItem(i, 1, QTableWidgetItem(r["item_name"] or ""))
+            self.table.setItem(i, 2, QTableWidgetItem(_size_display(r["size_name"])))
+            if self.mode == "ISSUE":
+                self.table.setItem(i, 3, QTableWidgetItem("Серийный" if r["item_type"] == "serial" else "Колич."))
+                self.table.setItem(i, 4, QTableWidgetItem(str(r["stock_value"] or 0)))
+            else:
+                self.table.setItem(i, 3, QTableWidgetItem(r.get("factory_sn") or "—"))
+                self.table.setItem(i, 4, QTableWidgetItem(str(r["balance"])))
+        if self._rows:
+            self.table.selectRow(0)
+
+    def _selected_row(self) -> dict | None:
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self._rows):
+            return None
+        return self._rows[row]
+
+    def _on_selection_changed(self):
+        r = self._selected_row()
+        is_serial = bool(r and r.get("item_type") == "serial")
+        self.sn_label.setVisible(is_serial)
+        self.sn_combo.setVisible(is_serial)
+        self.qty_spin.setVisible(not is_serial)
+        if is_serial:
+            self.sn_combo.clear()
+            vid = int(r["variant_id"])
+            if self.mode == "ISSUE":
+                for s in self.db.get_serials_for_variant(vid):
+                    self.sn_combo.addItem(s["factory_sn"])
+            else:
+                self.sn_combo.addItem(r.get("factory_sn") or "")
+        elif r:
+            limit = int(r.get("stock_value") or 0) if self.mode == "ISSUE" else int(r.get("balance") or 0)
+            self.qty_spin.setMaximum(max(1, limit))
+
+    def _on_accept(self):
+        r = self._selected_row()
+        if not r:
+            QMessageBox.warning(self, "Ошибка", "Выберите позицию.")
+            return
+        doc = self.doc_edit.text().strip() or ("Выдача ЛС" if self.mode == "ISSUE" else "Сдача ЛС (2 кат.)")
+        vid = int(r["variant_id"])
+        person_id = int(self.person["id"])
+        subdiv = (self.person["subdivision"] or "").strip()
+        unit_id = self.db.get_or_create_unit(subdiv) if subdiv else None
+        try:
+            if r["item_type"] == "serial":
+                sn = self.sn_combo.currentText().strip()
+                if not sn:
+                    QMessageBox.warning(self, "Ошибка", "Нет доступного заводского номера.")
+                    return
+                pos = {"variant_id": vid, "item_type": "serial", "sn": sn}
+                if self.mode == "RETURN":
+                    pos["manufacture_year"] = self.db.get_last_serial_year(vid, sn)
+                basket = [pos]
+            else:
+                basket = [{"variant_id": vid, "item_type": "qty", "qty": int(self.qty_spin.value())}]
+            if self.mode == "ISSUE":
+                self.db.issue_to_person(person_id, basket, doc, unit_id)
+            else:
+                self.db.return_from_person(person_id, basket, doc, unit_id)
+        except (ValueError, sqlite3.IntegrityError) as e:
+            QMessageBox.warning(self, "Ошибка", str(e))
+            return
+        except Exception as e:
+            logger.exception("Person operation failed: %s", e)
+            QMessageBox.critical(self, "Ошибка", f"Операция не проведена:\n{e}")
+            return
+        self.accept()
+
+
+class PersonCardDialog(QDialog):
+    """Карточка учёта: шапка, имущество на руках и история выдачи/сдачи."""
+
+    def __init__(self, db: "DatabaseManager", person, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.person = person
+        fio = " ".join(x for x in (person["last_name"], person["first_name"], person["patronymic"]) if x)
+        self.setWindowTitle("Карточка учёта — " + fio)
+        self.resize(820, 560)
+        self._build_ui()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        p = self.person
+        fio = " ".join(x for x in (p["rank"], p["last_name"], p["first_name"], p["patronymic"]) if x)
+        unit_no = self.db.get_setting("unit_number", "")
+        norm = SUPPLY_NORM_TITLES.get(p["supply_norm"], p["supply_norm"] or "")
+        header_lines = [
+            f"Войсковая часть {unit_no}" if unit_no else "",
+            f"{fio}   ·   подразделение: {p['subdivision'] or '—'}   ·   норма снабжения: {norm}",
+            f"Приказ о зачислении: {p['order_enroll'] or '—'}   ·   приказ об исключении: {p['order_exclude'] or '—'}",
+        ]
+        for line in header_lines:
+            if line:
+                lbl = QLabel(line)
+                lbl.setObjectName("JournalHint")
+                layout.addWidget(lbl)
+
+        layout.addWidget(_fluent_caption_label("На руках:", self))
+        self.holdings_table = _create_fluent_table(self, 5)
+        self.holdings_table.setHorizontalHeaderLabels(["Код", "Название", "Размер", "S/N", "Кол-во"])
+        self._fill_holdings()
+        layout.addWidget(self.holdings_table, 1)
+
+        layout.addWidget(_fluent_caption_label("История выдачи / сдачи:", self))
+        self.history_table = _create_fluent_table(self, 6)
+        self.history_table.setHorizontalHeaderLabels(["Дата", "Операция", "Название", "Размер", "Кол-во / S/N", "Документ"])
+        self._fill_history()
+        layout.addWidget(self.history_table, 2)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        close_btn = PushButton("Закрыть")
+        close_btn.setFixedWidth(120)
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+    def _style_table(self, table, stretch_col: int):
+        hh = table.horizontalHeader()
+        hh.setSectionResizeMode(stretch_col, QHeaderView.ResizeMode.Stretch)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+
+    def _fill_holdings(self):
+        t = self.holdings_table
+        self._style_table(t, 1)
+        for i, h in enumerate(self.db.get_person_holdings(int(self.person["id"]))):
+            t.insertRow(i)
+            t.setItem(i, 0, _CodeSortTableItem(h["full_code"] or ""))
+            t.setItem(i, 1, QTableWidgetItem(h["item_name"] or ""))
+            t.setItem(i, 2, QTableWidgetItem(_size_display(h["size_name"])))
+            t.setItem(i, 3, QTableWidgetItem(h["factory_sn"] or "—"))
+            t.setItem(i, 4, QTableWidgetItem(f'{h["balance"]} {h["uom"] or ""}'))
+
+    def _fill_history(self):
+        t = self.history_table
+        self._style_table(t, 2)
+        for i, r in enumerate(self.db.get_person_card(int(self.person["id"]))):
+            t.insertRow(i)
+            date_txt = (r["issue_date"] or "")[:10]
+            t.setItem(i, 0, QTableWidgetItem(date_txt))
+            op_item = QTableWidgetItem("Выдача" if r["op_type"] == "ISSUE" else "Сдача")
+            if r["op_type"] != "ISSUE":
+                op_item.setForeground(_theme_color("warning"))
+            t.setItem(i, 1, op_item)
+            t.setItem(i, 2, QTableWidgetItem(r["item_name"] or ""))
+            t.setItem(i, 3, QTableWidgetItem(_size_display(r["size_name"])))
+            t.setItem(i, 4, QTableWidgetItem(r["factory_sn"] or f'{r["qty"]} {r["uom"] or ""}'))
+            t.setItem(i, 5, QTableWidgetItem(r["doc_name"] or ""))
+
+
+class PersonSelectDialog(QDialog):
+    """Множественный выбор людей для экспорта карточек."""
+
+    def __init__(self, db: "DatabaseManager", parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.setWindowTitle("Выберите карточки для экспорта")
+        self.resize(460, 480)
+        layout = QVBoxLayout(self)
+
+        self.list_widget = ListWidget()
+        for p in self.db.get_personnel():
+            fio = " ".join(x for x in (p["last_name"], p["first_name"], p["patronymic"]) if x)
+            text = f"{p['rank']} {fio}".strip()
+            if p["status"] == "excluded":
+                text += "  (исключён)"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, p["id"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.list_widget.addItem(item)
+        layout.addWidget(self.list_widget, 1)
+
+        sel_row = QHBoxLayout()
+        all_btn = PushButton("Выбрать все")
+        none_btn = PushButton("Снять выбор")
+        sel_row.addWidget(all_btn)
+        sel_row.addWidget(none_btn)
+        sel_row.addStretch()
+        layout.addLayout(sel_row)
+        all_btn.clicked.connect(lambda: self._set_all(Qt.CheckState.Checked))
+        none_btn.clicked.connect(lambda: self._set_all(Qt.CheckState.Unchecked))
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        cancel_btn = PushButton("Отмена")
+        ok_btn = PrimaryPushButton("Экспорт")
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(ok_btn)
+        layout.addLayout(btn_row)
+        ok_btn.clicked.connect(self._on_accept)
+        cancel_btn.clicked.connect(self.reject)
+
+    def _set_all(self, state: Qt.CheckState):
+        for i in range(self.list_widget.count()):
+            self.list_widget.item(i).setCheckState(state)
+
+    def _on_accept(self):
+        if not self.selected_ids():
+            QMessageBox.warning(self, "Экспорт", "Выберите хотя бы одну карточку.")
+            return
+        self.accept()
+
+    def selected_ids(self) -> list[int]:
+        ids = []
+        for i in range(self.list_widget.count()):
+            it = self.list_widget.item(i)
+            if it.checkState() == Qt.CheckState.Checked:
+                ids.append(int(it.data(Qt.ItemDataRole.UserRole)))
+        return ids
+
+
+class NormEditDialog(QDialog):
+    """Добавление/изменение нормы снабжения: изделие, количество, срок носки."""
+
+    def __init__(self, db: "DatabaseManager", parent=None, edit_norm: dict | None = None):
+        super().__init__(parent)
+        self.db = db
+        self.edit_norm = edit_norm
+        self.setWindowTitle("Изменить норму" if edit_norm else "Добавить норму")
+        self.resize(560, 420)
+        self._build_ui()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        if self.edit_norm:
+            lbl = QLabel(
+                f"{self.edit_norm['item_name']}  ({self.edit_norm['base_code']})"
+            )
+            lbl.setObjectName("JournalHint")
+            layout.addWidget(lbl)
+            self._picked_item_id = int(self.edit_norm["item_id"])
+        else:
+            self.search_edit = LineEdit()
+            self.search_edit.setPlaceholderText("Поиск изделия по названию или Н/Н…")
+            self.search_edit.textChanged.connect(lambda _: self._reload_items())
+            layout.addWidget(self.search_edit)
+            self.items_list = ListWidget()
+            self.items_list.itemSelectionChanged.connect(self._on_item_picked)
+            layout.addWidget(self.items_list, 1)
+            self._picked_item_id: int | None = None
+            self._reload_items()
+
+        form = QFormLayout()
+        self.qty_spin = SpinBox()
+        self.qty_spin.setRange(1, 999)
+        if self.edit_norm:
+            self.qty_spin.setValue(int(self.edit_norm["quantity"] or 1))
+        form.addRow(_fluent_caption_label("Количество по норме:", self.qty_spin), self.qty_spin)
+
+        self.wear_edit = LineEdit()
+        self.wear_edit.setPlaceholderText("лет, например 5 или 2.5 (можно пусто)")
+        if self.edit_norm and self.edit_norm["wear_years"] is not None:
+            self.wear_edit.setText(str(self.edit_norm["wear_years"]))
+        form.addRow(_fluent_caption_label("Срок носки:", self.wear_edit), self.wear_edit)
+        layout.addLayout(form)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        cancel_btn = PushButton("Отмена")
+        ok_btn = PrimaryPushButton("Сохранить")
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(ok_btn)
+        layout.addLayout(btn_row)
+        ok_btn.clicked.connect(self._on_accept)
+        cancel_btn.clicked.connect(self.reject)
+
+    def _reload_items(self):
+        self.items_list.clear()
+        for it in self.db.get_items_list(self.search_edit.text()):
+            w = QListWidgetItem(f"{it['name']}  ·  {it['base_code']}")
+            w.setData(Qt.ItemDataRole.UserRole, it["id"])
+            self.items_list.addItem(w)
+
+    def _on_item_picked(self):
+        item = self.items_list.currentItem()
+        if item is not None:
+            self._picked_item_id = int(item.data(Qt.ItemDataRole.UserRole))
+
+    def _on_accept(self):
+        if self._picked_item_id is None:
+            QMessageBox.warning(self, "Норма", "Выберите изделие из списка.")
+            return
+        wear_txt = self.wear_edit.text().strip().replace(",", ".")
+        if wear_txt:
+            try:
+                float(wear_txt)
+            except ValueError:
+                QMessageBox.warning(self, "Норма", "Срок носки должен быть числом (лет).")
+                return
+        self.accept()
+
+    def get_data(self):
+        wear_txt = self.wear_edit.text().strip().replace(",", ".")
+        return (
+            self._picked_item_id,
+            int(self.qty_spin.value()),
+            float(wear_txt) if wear_txt else None,
+        )
+
+
+class NormsTab(QWidget):
+    """Редактор норм снабжения: 44 (лётный состав) / 45 (ИТС) по климатическим поясам."""
+
+    def __init__(self, db: DatabaseManager, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self._build_ui()
+        self.reload()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        top = QHBoxLayout()
+        self.norm_combo = ComboBox()
+        for n in SUPPLY_NORMS:
+            self.norm_combo.addItem(SUPPLY_NORM_TITLES.get(n, n))
+        self.climate_combo = ComboBox()
+        for c in CLIMATES:
+            self.climate_combo.addItem(c)
+        cur_climate = normalize_climate(self.db.get_setting("unit_climate", "холодный"))
+        self.climate_combo.setCurrentIndex(CLIMATES.index(cur_climate))
+        top.addWidget(_fluent_caption_label("Норма:", self.norm_combo))
+        top.addWidget(self.norm_combo)
+        top.addSpacing(16)
+        top.addWidget(_fluent_caption_label("Климатический пояс:", self.climate_combo))
+        top.addWidget(self.climate_combo)
+        top.addStretch()
+        layout.addLayout(top)
+
+        self.table = _create_fluent_table(self, 4)
+        self.table.setHorizontalHeaderLabels(["Наименование", "Н/Н (базовый)", "Кол-во", "Срок носки, л"])
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for c in range(1, 4):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        layout.addWidget(self.table, 1)
+
+        btn_row = QHBoxLayout()
+        self.add_btn = PushButton("Добавить")
+        self.edit_btn = PushButton("Изменить")
+        self.delete_btn = PushButton("Удалить")
+        self.delete_btn.setObjectName("DangerBtn")
+        self.import_btn = _make_export_btn(FluentIcon.FOLDER, "Импорт из сводной Excel")
+        btn_row.addWidget(self.add_btn)
+        btn_row.addWidget(self.edit_btn)
+        btn_row.addWidget(self.delete_btn)
+        btn_row.addWidget(self.import_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        self.add_btn.clicked.connect(self.on_add)
+        self.edit_btn.clicked.connect(self.on_edit)
+        self.delete_btn.clicked.connect(self.on_delete)
+        self.import_btn.clicked.connect(self.on_import)
+        self.norm_combo.currentIndexChanged.connect(lambda _: self.reload())
+        self.climate_combo.currentIndexChanged.connect(lambda _: self.reload())
+
+    def _norm(self) -> str:
+        return SUPPLY_NORMS[self.norm_combo.currentIndex()]
+
+    def _climate(self) -> str:
+        return self.climate_combo.currentText()
+
+    def reload(self):
+        self.table.setRowCount(0)
+        self._rows = [dict(r) for r in self.db.get_supply_norms(self._norm(), self._climate())]
+        for i, r in enumerate(self._rows):
+            self.table.insertRow(i)
+            name_item = QTableWidgetItem(r["item_name"] or "")
+            name_item.setData(Qt.ItemDataRole.UserRole, r["id"])
+            self.table.setItem(i, 0, name_item)
+            self.table.setItem(i, 1, _CodeSortTableItem(r["base_code"] or ""))
+            self.table.setItem(i, 2, QTableWidgetItem(str(r["quantity"])))
+            self.table.setItem(i, 3, QTableWidgetItem("" if r["wear_years"] is None else str(r["wear_years"])))
+
+    def _selected_norm_row(self) -> dict | None:
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self._rows):
+            return None
+        return self._rows[row]
+
+    def on_add(self):
+        dlg = NormEditDialog(self.db, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            item_id, qty, wear = dlg.get_data()
+            self.db.set_supply_norm(self._norm(), item_id, self._climate(), qty, wear)
+            self.reload()
+
+    def on_edit(self):
+        r = self._selected_norm_row()
+        if not r:
+            QMessageBox.warning(self, "Нормы", "Выберите норму для изменения.")
+            return
+        dlg = NormEditDialog(self.db, self, edit_norm=r)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            item_id, qty, wear = dlg.get_data()
+            self.db.set_supply_norm(self._norm(), item_id, self._climate(), qty, wear)
+            self.reload()
+
+    def on_delete(self):
+        r = self._selected_norm_row()
+        if not r:
+            QMessageBox.warning(self, "Нормы", "Выберите норму для удаления.")
+            return
+        reply = QMessageBox.question(
+            self, "Удаление нормы",
+            f"Удалить норму «{r['item_name']}» ({self._climate()})?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.db.delete_supply_norm(int(r["id"]))
+            self.reload()
+
+    def on_import(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Импорт норм из сводной карточки Excel", "", "Excel (*.xlsx);;Все файлы (*)"
+        )
+        if not path:
+            return
+        count, errors = self.db.import_norms_from_excel(path, supply_norm=self._norm())
+        self.reload()
+        msg = f"Импортировано записей норм: {count}."
+        if errors:
+            msg += (
+                f"\n\nПропущено (нет в номенклатуре): {len(errors)}.\n"
+                + "\n".join(errors[:10])
+                + ("\n…" if len(errors) > 10 else "")
+            )
+        QMessageBox.information(self, "Импорт норм", msg)
+
+
+class SummaryCardTab(QWidget):
+    """Сводная карточка: норма × люди, «на руках» и «подлежит замене» по сроку носки."""
+
+    def __init__(self, db: DatabaseManager, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self._build_ui()
+        self.reload()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        top = QHBoxLayout()
+        self.norm_combo = ComboBox()
+        for n in SUPPLY_NORMS:
+            self.norm_combo.addItem(SUPPLY_NORM_TITLES.get(n, n))
+        top.addWidget(_fluent_caption_label("Норма:", self.norm_combo))
+        top.addWidget(self.norm_combo)
+        top.addSpacing(16)
+        self.climate_lbl = QLabel("")
+        self.climate_lbl.setObjectName("JournalHint")
+        top.addWidget(self.climate_lbl)
+        top.addStretch()
+        self.reload_btn = PushButton("Обновить")
+        top.addWidget(self.reload_btn)
+        layout.addLayout(top)
+
+        self.table_holder = QVBoxLayout()
+        layout.addLayout(self.table_holder, 1)
+
+        self.norm_combo.currentIndexChanged.connect(lambda _: self.reload())
+        self.reload_btn.clicked.connect(self.reload)
+
+    @staticmethod
+    def _short_name(p: dict) -> str:
+        initials = "".join((p.get("first_name") or "")[:1] + "." + (p.get("patronymic") or "")[:1] + ".")
+        return f"{p.get('last_name', '')} {initials}".strip()
+
+    def reload(self):
+        # пересоздаём таблицу: число колонок зависит от количества людей
+        while self.table_holder.count():
+            item = self.table_holder.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        supply_norm = SUPPLY_NORMS[self.norm_combo.currentIndex()]
+        data = self.db.get_summary_card_data(supply_norm)
+        self.climate_lbl.setText(f"Климатический пояс: {data['climate']}")
+
+        people = data["people"]
+        cells = data["cells"]
+        fixed = ["Н/Н", "Наименование", "Норма", "Срок, л", "Всего", "К замене"]
+        headers = fixed + [self._short_name(p) for p in people]
+
+        self.table = _create_fluent_table(self, len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for c in range(2, len(headers)):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table_holder.addWidget(self.table)
+
+        rows_data = list(data["norms"]) + list(data["extra_items"])
+        for i, r in enumerate(rows_data):
+            self.table.insertRow(i)
+            item_id = int(r["item_id"])
+            self.table.setItem(i, 0, _CodeSortTableItem(r["base_code"] or ""))
+            self.table.setItem(i, 1, QTableWidgetItem(r["item_name"] or ""))
+            self.table.setItem(i, 2, QTableWidgetItem("—" if r.get("quantity") is None else str(r["quantity"])))
+            self.table.setItem(i, 3, QTableWidgetItem("—" if r.get("wear_years") is None else str(r["wear_years"])))
+
+            total = 0
+            replace = 0
+            person_cells: list[str] = []
+            for p in people:
+                cell = cells.get((int(p["id"]), item_id))
+                bal = cell["balance"] if cell else 0
+                rep = cell["replace"] if cell else 0
+                total += bal
+                replace += rep
+                person_cells.append((bal, rep))
+            total_item = QTableWidgetItem(str(total))
+            self.table.setItem(i, 4, total_item)
+            rep_item = QTableWidgetItem(str(replace))
+            if replace > 0:
+                rep_item.setForeground(_theme_color("danger"))
+            self.table.setItem(i, 5, rep_item)
+            for j, (bal, rep) in enumerate(person_cells):
+                it = QTableWidgetItem(str(bal) if bal else "")
+                if rep > 0:
+                    it.setForeground(_theme_color("danger"))
+                it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(i, 6 + j, it)
+
+        if not rows_data:
+            self.table.insertRow(0)
+            self.table.setItem(0, 1, QTableWidgetItem("Нормы не заданы — заполните в разделе «Нормы снабжения»"))
+
+
+class PersonnelTab(QWidget):
+    """Личный состав для карточек учёта: список, настройки в/ч, импорт из Excel."""
+
+    def __init__(self, db: DatabaseManager, parent=None, on_stock_changed=None):
+        super().__init__(parent)
+        self.db = db
+        self._on_stock_changed = on_stock_changed
+        self._build_ui()
+        self.reload()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        # Настройки воинской части
+        unit_row = QHBoxLayout()
+        self.unit_number_edit = LineEdit()
+        self.unit_number_edit.setFixedWidth(120)
+        self.unit_number_edit.setText(self.db.get_setting("unit_number", ""))
+        self.unit_number_edit.setPlaceholderText("45118")
+        self.climate_combo = ComboBox()
+        for c in CLIMATES:
+            self.climate_combo.addItem(c)
+        cur_climate = normalize_climate(self.db.get_setting("unit_climate", "холодный"))
+        self.climate_combo.setCurrentIndex(CLIMATES.index(cur_climate))
+        unit_row.addWidget(_fluent_caption_label("Войсковая часть:", self.unit_number_edit))
+        unit_row.addWidget(self.unit_number_edit)
+        unit_row.addSpacing(16)
+        unit_row.addWidget(_fluent_caption_label("Климатический пояс:", self.climate_combo))
+        unit_row.addWidget(self.climate_combo)
+        unit_row.addStretch()
+        layout.addLayout(unit_row)
+
+        top_row = QHBoxLayout()
+        self.search_edit = LineEdit()
+        self.search_edit.setPlaceholderText("По фамилии, званию, подразделению…")
+        top_row.addWidget(_fluent_caption_label("Поиск:", self.search_edit))
+        top_row.addWidget(self.search_edit, 1)
+        layout.addLayout(top_row)
+
+        self.table = _create_fluent_table(self, 8)
+        self.table.setHorizontalHeaderLabels(
+            ["ФИО", "Звание", "Подразделение", "Норма", "Размер одежды", "Обувь", "Гол. убор", "Статус"]
+        )
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for c in range(1, 8):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSortingEnabled(True)
+        layout.addWidget(self.table, 1)
+
+        btn_row = QHBoxLayout()
+        self.add_btn = PushButton("Добавить")
+        self.edit_btn = PushButton("Редактировать")
+        self.status_btn = PushButton("Исключить / вернуть")
+        self.delete_btn = PushButton("Удалить")
+        self.delete_btn.setObjectName("DangerBtn")
+        self.import_btn = _make_export_btn(FluentIcon.FOLDER, "Загрузить из Excel")
+        btn_row.addWidget(self.add_btn)
+        btn_row.addWidget(self.edit_btn)
+        btn_row.addWidget(self.status_btn)
+        btn_row.addWidget(self.delete_btn)
+        btn_row.addWidget(self.import_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        ops_row = QHBoxLayout()
+        self.issue_btn = PrimaryPushButton("Выдать")
+        self.return_btn = PushButton("Принять сдачу")
+        self.card_btn = PushButton("Карточка")
+        self.export_pdf_btn = _make_export_btn(FluentIcon.PRINT, "Экспорт карточек в PDF")
+        ops_row.addWidget(self.issue_btn)
+        ops_row.addWidget(self.return_btn)
+        ops_row.addWidget(self.card_btn)
+        ops_row.addWidget(self.export_pdf_btn)
+        ops_row.addStretch()
+        layout.addLayout(ops_row)
+
+        self.add_btn.clicked.connect(self.on_add)
+        self.edit_btn.clicked.connect(self.on_edit)
+        self.status_btn.clicked.connect(self.on_toggle_status)
+        self.delete_btn.clicked.connect(self.on_delete)
+        self.import_btn.clicked.connect(self.on_import_from_excel)
+        self.issue_btn.clicked.connect(lambda: self._on_person_operation("ISSUE"))
+        self.return_btn.clicked.connect(lambda: self._on_person_operation("RETURN"))
+        self.card_btn.clicked.connect(self.on_card)
+        self.export_pdf_btn.clicked.connect(self.on_export_cards_pdf)
+        self.table.cellDoubleClicked.connect(lambda *_: self.on_edit())
+        self.search_edit.textChanged.connect(lambda _: self.reload())
+        self.unit_number_edit.editingFinished.connect(self._save_unit_settings)
+        self.climate_combo.currentTextChanged.connect(lambda _: self._save_unit_settings())
+
+    def _save_unit_settings(self):
+        self.db.set_setting("unit_number", self.unit_number_edit.text().strip())
+        self.db.set_setting("unit_climate", self.climate_combo.currentText())
+
+    def _selected_person_id(self) -> int | None:
+        row = self.table.currentRow()
+        if row < 0:
+            return None
+        it = self.table.item(row, 0)
+        if not it:
+            return None
+        pid = it.data(Qt.ItemDataRole.UserRole)
+        return int(pid) if pid is not None else None
+
+    def reload(self):
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(0)
+        rows = self.db.get_personnel(self.search_edit.text())
+        for i, p in enumerate(rows):
+            self.table.insertRow(i)
+            fio = " ".join(x for x in (p["last_name"], p["first_name"], p["patronymic"]) if x)
+            fio_item = QTableWidgetItem(fio)
+            fio_item.setData(Qt.ItemDataRole.UserRole, p["id"])
+            self.table.setItem(i, 0, fio_item)
+            self.table.setItem(i, 1, QTableWidgetItem(p["rank"] or ""))
+            self.table.setItem(i, 2, QTableWidgetItem(p["subdivision"] or ""))
+            self.table.setItem(i, 3, QTableWidgetItem(p["supply_norm"] or ""))
+            self.table.setItem(i, 4, QTableWidgetItem(p["clothing_size"] or ""))
+            self.table.setItem(i, 5, QTableWidgetItem(p["footwear"] or ""))
+            self.table.setItem(i, 6, QTableWidgetItem(p["headwear"] or ""))
+            excluded = p["status"] == "excluded"
+            status_item = QTableWidgetItem("Исключён" if excluded else "В списке")
+            if excluded:
+                status_item.setForeground(_theme_color("danger"))
+            self.table.setItem(i, 7, status_item)
+        self.table.setSortingEnabled(True)
+
+    def on_add(self):
+        dlg = PersonDialog(self.db, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.db.add_person(dlg.get_data())
+            self.reload()
+
+    def on_edit(self):
+        pid = self._selected_person_id()
+        if pid is None:
+            QMessageBox.warning(self, "Личный состав", "Выберите человека для редактирования.")
+            return
+        dlg = PersonDialog(self.db, self, edit_person_id=pid)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.db.update_person(pid, dlg.get_data())
+            self.reload()
+
+    def on_toggle_status(self):
+        pid = self._selected_person_id()
+        if pid is None:
+            QMessageBox.warning(self, "Личный состав", "Выберите человека.")
+            return
+        p = self.db.get_person(pid)
+        if not p:
+            return
+        if p["status"] == "active":
+            order, ok = QInputDialog.getText(
+                self, "Исключение", "Приказ об исключении (номер и дата):"
+            )
+            if not ok:
+                return
+            self.db.set_person_status(pid, "excluded", order.strip())
+        else:
+            self.db.set_person_status(pid, "active", "")
+        self.reload()
+
+    def on_delete(self):
+        pid = self._selected_person_id()
+        if pid is None:
+            QMessageBox.warning(self, "Личный состав", "Выберите человека для удаления.")
+            return
+        p = self.db.get_person(pid)
+        if not p:
+            return
+        fio = " ".join(x for x in (p["last_name"], p["first_name"], p["patronymic"]) if x)
+        reply = QMessageBox.question(
+            self,
+            "Подтверждение удаления",
+            f"Удалить «{fio}» и всю историю выдачи по его карточке?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self.db.delete_person(pid)
+        self.reload()
+
+    def _on_person_operation(self, mode: str):
+        pid = self._selected_person_id()
+        if pid is None:
+            QMessageBox.warning(self, "Личный состав", "Выберите человека.")
+            return
+        p = self.db.get_person(pid)
+        if not p:
+            return
+        if p["status"] != "active":
+            QMessageBox.warning(self, "Личный состав", "Человек исключён из списка — операции недоступны.")
+            return
+        dlg = PersonOperationDialog(self.db, p, mode, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.reload()
+            if callable(self._on_stock_changed):
+                self._on_stock_changed()
+
+    def on_card(self):
+        pid = self._selected_person_id()
+        if pid is None:
+            QMessageBox.warning(self, "Личный состав", "Выберите человека.")
+            return
+        p = self.db.get_person(pid)
+        if not p:
+            return
+        PersonCardDialog(self.db, p, self).exec()
+
+    def on_export_cards_pdf(self):
+        menu = QMenu(self)
+        act_one = menu.addAction("Текущая карточка")
+        act_sel = menu.addAction("Выбранные карточки…")
+        act_all = menu.addAction("Все карточки")
+        act = menu.exec(self.export_pdf_btn.mapToGlobal(self.export_pdf_btn.rect().bottomLeft()))
+        if act is None:
+            return
+
+        if act is act_one:
+            pid = self._selected_person_id()
+            if pid is None:
+                QMessageBox.warning(self, "Экспорт", "Выберите человека в списке.")
+                return
+            p = self.db.get_person(pid)
+            ids = [pid]
+            default_name = f"Карточка_{p['last_name']}.pdf" if p else "Карточка.pdf"
+        elif act is act_sel:
+            dlg = PersonSelectDialog(self.db, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            ids = dlg.selected_ids()
+            default_name = "Карточки_учёта.pdf"
+        else:
+            ids = [int(p["id"]) for p in self.db.get_personnel()]
+            if not ids:
+                QMessageBox.information(self, "Экспорт", "В списке личного состава никого нет.")
+                return
+            default_name = "Карточки_учёта_все.pdf"
+
+        path, _ = QFileDialog.getSaveFileName(self, "Экспорт карточек в PDF", default_name, "PDF (*.pdf)")
+        if not path:
+            return
+        if not path.endswith(".pdf"):
+            path += ".pdf"
+        if _export_person_cards_pdf(self.db, path, ids):
+            QMessageBox.information(self, "Экспорт", f"Экспортировано карточек: {len(ids)}.")
+        else:
+            QMessageBox.warning(self, "Ошибка", "Не удалось экспортировать. Установите: pip install reportlab")
+
+    def on_import_from_excel(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Загрузить список личного состава из Excel",
+            "",
+            "Excel (*.xlsx);;Все файлы (*)",
+        )
+        if not path:
+            return
+        added, updated, errors = self.db.import_personnel_from_excel(path)
+        if added == 0 and updated == 0 and errors:
+            QMessageBox.warning(
+                self, "Ошибка импорта",
+                "Импорт не выполнен.\n\n" + "\n".join(errors[:10]) + ("\n…" if len(errors) > 10 else ""),
+            )
+            return
+        self.reload()
+        msg = f"Добавлено: {added}, обновлено: {updated}."
+        if errors:
+            msg += "\n\nПредупреждения:\n" + "\n".join(errors[:10]) + ("\n…" if len(errors) > 10 else "")
+        QMessageBox.information(self, "Импорт из Excel", msg)
 
 
 class MainWindow(FluentWindow):
@@ -3397,6 +4481,13 @@ class MainWindow(FluentWindow):
             parent=self,
         )
         self.work_orders_tab = WorkOrdersTab(self.db, self)
+        self.personnel_tab = PersonnelTab(
+            self.db,
+            self,
+            on_stock_changed=lambda: (self.stock_tab.reload(), self.journal_tab.load_journal()),
+        )
+        self.norms_tab = NormsTab(self.db, self)
+        self.summary_card_tab = SummaryCardTab(self.db, self)
         self.units_tab = UnitsTab(
             self.db,
             units_changed_callback=lambda: (
@@ -3432,6 +4523,26 @@ class MainWindow(FluentWindow):
         self.page_work_orders.page_title.setText("Наряды")
         self.addSubInterface(self.page_work_orders, self._work_orders_nav_icon(), "Наряды")
 
+        self.navigationInterface.addItemHeader("КАРТОЧКИ УЧЁТА", NavigationItemPosition.TOP)
+
+        self.page_personnel = _FluentPage("pagePersonnel", self.personnel_tab, self)
+        self.page_personnel.page_breadcrumb.setText("Карточки учёта / Личный состав")
+        self.page_personnel.page_title.setText("Личный состав")
+        self.addSubInterface(
+            self.page_personnel,
+            getattr(FluentIcon, "CONTACT", FluentIcon.PEOPLE).qicon(),
+            "Личный состав",
+        )
+
+        self.page_summary = _FluentPage("pageSummaryCard", self.summary_card_tab, self)
+        self.page_summary.page_breadcrumb.setText("Карточки учёта / Сводная карточка")
+        self.page_summary.page_title.setText("Сводная карточка")
+        self.addSubInterface(
+            self.page_summary,
+            getattr(FluentIcon, "GRID", FluentIcon.APPLICATION).qicon(),
+            "Сводная карточка",
+        )
+
         self.navigationInterface.addItemHeader("СПРАВОЧНИКИ", NavigationItemPosition.TOP)
 
         self.page_nomenclature = _FluentPage("pageNomenclature", self.nomenclature_tab, self)
@@ -3443,6 +4554,15 @@ class MainWindow(FluentWindow):
         self.page_units.page_breadcrumb.setText("Справочники / Подразделения")
         self.page_units.page_title.setText("Подразделения")
         self.addSubInterface(self.page_units, FluentIcon.PEOPLE.qicon(), "Подразделения")
+
+        self.page_norms = _FluentPage("pageNorms", self.norms_tab, self)
+        self.page_norms.page_breadcrumb.setText("Справочники / Нормы снабжения")
+        self.page_norms.page_title.setText("Нормы снабжения")
+        self.addSubInterface(
+            self.page_norms,
+            getattr(FluentIcon, "DICTIONARY", FluentIcon.LIBRARY).qicon(),
+            "Нормы снабжения",
+        )
 
         self._theme_nav_btn = NavigationToolButton(FluentIcon.PALETTE)
         self._sync_theme_nav_tooltip()
