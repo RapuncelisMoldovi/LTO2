@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  SUPPORTED_SCHEMA_VERSION,
+  assertDatabasePathAllowed,
+  isLiveDatabasePath,
+  liveDatabaseCandidates,
+} from "./databasePath";
+
+test("боевой файл является базой окна и не открывается в тесте", () => {
+  const live = path.resolve("D:/Git/LTO/warehouse.db");
+  assert.equal(isLiveDatabasePath(live, [live]), true);
+  assert.equal(isLiveDatabasePath(live.toLowerCase(), [live]), process.platform === "win32");
+  assert.equal(assertDatabasePathAllowed(live, [live]), live);
+});
+
+test("копия во временном каталоге разрешена", () => {
+  const live = path.resolve("D:/Git/LTO/warehouse.db");
+  const copy = path.resolve("C:/Temp/lto-copy/copy.db");
+  assert.equal(isLiveDatabasePath(copy, [live]), false);
+  assert.equal(assertDatabasePathAllowed(copy, [live]), copy);
+});
+
+test("окно читает только схему 7", () => {
+  assert.equal(SUPPORTED_SCHEMA_VERSION, 7);
+});
+
+test("боевой файл ищется рядом с main.py, а не рядом со сборкой", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lto-path-"));
+  fs.writeFileSync(path.join(root, "main.py"), "");
+  const moduleDir = path.join(root, "desktop", "out", "main");
+  fs.mkdirSync(moduleDir, { recursive: true });
+  const candidates = liveDatabaseCandidates({
+    appPath: moduleDir,
+    execPath: "electron",
+    packaged: false,
+    moduleDir,
+  });
+  assert.deepEqual(candidates, [path.join(root, "warehouse.db")]);
+});

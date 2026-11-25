@@ -1,0 +1,2153 @@
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { JOURNAL_EXPORT_ROW_LIMIT } from "../shared/journal";
+import fs from "node:fs";
+import path from "node:path";
+import type Database from "better-sqlite3";
+import {
+  DirectoryError,
+  addUnit,
+  applyDirectorySteps,
+  deleteSupplyNorm,
+  deleteUnit,
+  listNormChoices,
+  listSupplyNorms,
+  saveUnitClimate,
+  saveUnitNumber,
+  setSupplyNorm,
+  unitSettings,
+  type DirectoryCommand,
+} from "./directory";
+import { DatabaseGateError, liveDatabaseCandidates } from "./databasePath";
+import { logLto } from "./log";
+import { openReadOnlyDatabase, openWritableDatabase } from "./openDatabase";
+import type { DatabaseSnapshot } from "./openDatabase";
+import {
+  NomenclatureError,
+  applyNomenclatureSteps,
+  createItemWithDefaultVariant,
+  deleteItem,
+  deleteVariant,
+  listNomenclature,
+  updateItem,
+  updateVariant,
+  addSize,
+  type NomenclatureCommand,
+} from "./nomenclature";
+import {
+  ReadQueryError,
+  listJournal,
+  listStock,
+  listUnits,
+  loginWithDatabase,
+  mismatchMessage,
+  userCount,
+  type PythonDump,
+} from "./readModel";
+import {
+  PersonError,
+  addPerson,
+  applyPersonnelSteps,
+  archivePerson,
+  getPerson,
+  holdings,
+  issueToPerson,
+  listPersonnel,
+  personCard,
+  returnFromPerson,
+  setPersonStatus,
+  unitFromPerson,
+  updatePerson,
+  type PersonnelCommand,
+  type PersonInput,
+} from "./personnel";
+import {
+  PostError,
+  addWorkOrder,
+  addWorkOrderItem,
+  applyPostingSteps,
+  deleteWorkOrder,
+  deleteWorkOrderItem,
+  listWorkOrders,
+  postBasket,
+  recentVariants,
+  remainingItems,
+  searchVariants,
+  updateWorkOrder,
+  updateWorkOrderItemQty,
+  variantSerials,
+  workOrderItems,
+  type PostingCommand,
+} from "./posting";
+import { ReverseError, operationView, reversePosting, type ReverseTarget } from "./reverse";
+import {
+  ensureXlsxPath,
+  journalExportConfirmText,
+  journalExportCount,
+  journalExportMessage,
+  writeJournalWorkbook,
+} from "./journalExport";
+import { writeStockWorkbook } from "./stockExport";
+import { ensurePdfPath, writeJournalPdf } from "./journalPdf";
+import { writeStockPdf } from "./stockPdf";
+import {
+  CARD_PDF_EMPTY,
+  CARD_PDF_NO_PEOPLE,
+  CardPdfError,
+  cardPdfSuccess,
+  personnelCardIds,
+  writeCardsPdf,
+} from "./cardsPdf";
+import { summaryCard, summaryProjection } from "./summary";
+import { SessionError, assertCanWrite, clearSession, currentSession, establishSession, requireSession } from "./session";
+import { UserError, addUser, createFirstUser, listUsers } from "./users";
+import { importNomenclature, nomenclatureImportMessage } from "./nomenclatureImport";
+import { importNorms, normsImportMessage } from "./normsImport";
+import { importPersonnel, personnelImportMessage } from "./personnelImport";
+import { importStock, stockImportMessage } from "./stockImport";
+
+type GateResult =
+  | {
+      ok: true;
+      schemaVersion: number;
+      flags: DatabaseSnapshot["flags"];
+      loweredSample: string;
+    }
+  | { ok: false; message: string };
+
+type CheckResult = { ok: true } | { ok: false; message: string };
+
+let gate: GateResult = {
+  ok: false,
+  message: "База не выбрана. Укажите путь к копии в LTO_DB_PATH.",
+};
+
+let database: Database.Database | null = null;
+
+function livePaths(): string[] {
+  return liveDatabaseCandidates({
+    appPath: app.getAppPath(),
+    execPath: process.execPath,
+    packaged: app.isPackaged,
+    moduleDir: __dirname,
+  });
+}
+
+function windowDatabasePath(): string {
+  const fromEnv = process.env.LTO_DB_PATH?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  return livePaths()[0] ?? "";
+}
+
+function readGate(dbPath: string | undefined): GateResult {
+  const chosen = dbPath?.trim() ?? "";
+  if (!chosen) {
+    return {
+      ok: false,
+      message: "База не выбрана. Укажите путь к копии в LTO_DB_PATH.",
+    };
+  }
+  try {
+    const opened = openReadOnlyDatabase(chosen, livePaths());
+    const snapshot = opened.snapshot;
+    opened.db.close();
+    return {
+      ok: true,
+      schemaVersion: snapshot.schemaVersion,
+      flags: snapshot.flags,
+      loweredSample: snapshot.loweredSample,
+    };
+  } catch (error) {
+    const message =
+      error instanceof DatabaseGateError ? error.message : "Не удалось прочитать базу.";
+    return { ok: false, message };
+  }
+}
+
+function holdDatabase(dbPath: string): void {
+  if (!dbPath || !gate.ok) {
+    return;
+  }
+  const opened = openWritableDatabase(dbPath, livePaths());
+  database = opened.db;
+}
+
+function writeJson(result: unknown, code: number): void {
+  const file = process.env.LTO_RESULT_FILE;
+  if (file) {
+    fs.writeFileSync(file, JSON.stringify(result), "utf8");
+  }
+  process.stdout.write(`LTO_RESULT ${JSON.stringify(result)}\n`);
+  app.exit(code);
+}
+
+function runCompare(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const expectFile = process.env.LTO_EXPECT_FILE?.trim();
+  if (!dbPath || !expectFile) {
+    return { ok: false, message: "Сверка чтения не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    const dump = JSON.parse(fs.readFileSync(expectFile, "utf8")) as PythonDump;
+    const message = mismatchMessage(opened, dump);
+    return message ? { ok: false, message } : { ok: true };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Сверка чтения не выполнена." };
+  } finally {
+    opened?.close();
+  }
+}
+
+type ReverseCommand = ReverseTarget & {
+  role: "учёт" | "просмотр" | null;
+  journalDoc?: string | null;
+};
+
+type JournalExportCommand = {
+  role: "учёт" | "просмотр" | null;
+  dateFrom: string;
+  dateTo: string;
+  unitId: number | null;
+  confirm: boolean;
+};
+
+async function runJournalExport(): Promise<{ ok: true; cancelled?: boolean } | { ok: false; message: string }> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_EXPORT_PATH?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сверка выгрузки журнала не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as JournalExportCommand;
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    requireSession();
+    const query = {
+      dateFrom: command.dateFrom ?? "",
+      dateTo: command.dateTo ?? "",
+      unitId: typeof command.unitId === "number" ? command.unitId : null,
+    };
+    const count = journalExportCount(opened, query);
+    if (count > JOURNAL_EXPORT_ROW_LIMIT && !command.confirm) {
+      return { ok: true, cancelled: true };
+    }
+    await writeJournalWorkbook(opened, ensureXlsxPath(outPath), query);
+    return { ok: true, cancelled: false };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof ReadQueryError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: journalExportMessage(error) };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+async function runJournalPdf(): Promise<{ ok: true; cancelled?: boolean } | { ok: false; message: string }> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_EXPORT_PATH?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сверка выгрузки журнала не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as JournalExportCommand;
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    requireSession();
+    const query = {
+      dateFrom: command.dateFrom ?? "",
+      dateTo: command.dateTo ?? "",
+      unitId: typeof command.unitId === "number" ? command.unitId : null,
+    };
+    const count = journalExportCount(opened, query);
+    if (count > JOURNAL_EXPORT_ROW_LIMIT && !command.confirm) {
+      return { ok: true, cancelled: true };
+    }
+    await writeJournalPdf(opened, ensurePdfPath(outPath), query);
+    return { ok: true, cancelled: false };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof ReadQueryError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: journalExportMessage(error) };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+async function runCardsPdf(): Promise<{ ok: true } | { ok: false; message: string }> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_EXPORT_PATH?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сверка выгрузки карточек не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as {
+      role: "учёт" | "просмотр" | null;
+      scope: "all" | "ids";
+      ids?: number[];
+    };
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    requireSession();
+    const ids = command.scope === "all" ? personnelCardIds(opened) : (command.ids ?? []).filter((id) => Number.isFinite(id));
+    if (command.scope === "all" && ids.length === 0) {
+      return { ok: false, message: CARD_PDF_NO_PEOPLE };
+    }
+    await writeCardsPdf(opened, ensurePdfPath(outPath), ids);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof CardPdfError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: journalExportMessage(error) };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+async function runStockPdf(): Promise<{ ok: true } | { ok: false; message: string }> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_EXPORT_PATH?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сверка выгрузки остатков не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as { role: "учёт" | "просмотр" | null };
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    requireSession();
+    await writeStockPdf(opened, ensurePdfPath(outPath));
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: journalExportMessage(error) };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+async function runStockExport(): Promise<{ ok: true } | { ok: false; message: string }> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_EXPORT_PATH?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сверка выгрузки остатков не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as { role: "учёт" | "просмотр" | null };
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    requireSession();
+    await writeStockWorkbook(opened, ensureXlsxPath(outPath));
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: journalExportMessage(error) };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runSummary(): { ok: true; summary: ReturnType<typeof summaryProjection> } | { ok: false; message: string } {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка сводной карточки не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as { role: "учёт" | "просмотр" | null; norm: string };
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    requireSession();
+    return { ok: true, summary: summaryProjection(summaryCard(opened, command.norm ?? "")) };
+  } catch (error) {
+    if (error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось прочитать данные." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+type UsersCommand = {
+  op: "first" | "add" | "list" | "auth";
+  role: "учёт" | "просмотр" | null;
+  login?: string;
+  password?: string;
+  password2?: string;
+  userRole?: string;
+};
+
+function runUsers():
+  | { ok: true; role?: string; users?: { id: number; login: string; role: string }[] }
+  | { ok: false; message: string } {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка пользователей не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as UsersCommand;
+    const readOnly = command.op === "list" || command.op === "auth";
+    opened = (readOnly ? openReadOnlyDatabase : openWritableDatabase)(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    if (command.op === "first") {
+      createFirstUser(opened, command.login ?? "", command.password ?? "", command.password2 ?? "");
+      establishSession("учёт");
+      return { ok: true, role: currentSession()?.role };
+    }
+    if (command.op === "add") {
+      addUser(opened, command.login ?? "", command.password ?? "", command.userRole ?? "");
+      return { ok: true };
+    }
+    if (command.op === "list") {
+      requireSession();
+      return { ok: true, users: listUsers(opened) };
+    }
+    if (command.op === "auth") {
+      return loginWithDatabase(opened, command.login ?? "", command.password ?? "");
+    }
+    return { ok: false, message: "Сверка пользователей не настроена." };
+  } catch (error) {
+    if (error instanceof UserError || error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось записать пользователя." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runPersonnel(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка личного состава не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as PersonnelCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    applyPersonnelSteps(opened, command.steps);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof PersonError || error instanceof PostError || error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось провести операцию. Подробности в журнале приложения." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runPosting(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка проведения не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as PostingCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    applyPostingSteps(opened, command.steps);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof PostError || error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось провести операцию. Подробности в журнале приложения." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runReverse(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка отмены не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as ReverseCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    let journalId = command.journalId ?? null;
+    const postingId = (command.postingId ?? "").trim();
+    if (!postingId && journalId == null && command.journalDoc) {
+      const found = opened
+        .prepare(
+          "SELECT id FROM journal WHERE doc_name = ? AND TRIM(COALESCE(posting_id, '')) = '' ORDER BY id LIMIT 1",
+        )
+        .get(command.journalDoc) as { id: number } | undefined;
+      journalId = found ? Number(found.id) : null;
+    }
+    const count = reversePosting(opened, { postingId: postingId || null, journalId });
+    if (count === 0 && (command.role === "учёт" || command.role == null)) {
+      return { ok: false, message: "Проводка не найдена." };
+    }
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ReverseError || error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось отменить операцию." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runDirectory(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка подразделений не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as DirectoryCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    applyDirectorySteps(opened, command.steps);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof DirectoryError || error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось сохранить." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+type NomenclatureImportCommand = {
+  role?: "учёт" | "просмотр" | null;
+  category?: string | null;
+  times?: number;
+};
+
+async function runNomenclatureImport(): Promise<
+  { ok: true; items: number; variants: number; errors: string[]; message: string } | { ok: false; message: string }
+> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const filePath = process.env.LTO_IMPORT_FILE?.trim();
+  if (!dbPath || !commandFile || !filePath) {
+    return { ok: false, message: "Сверка импорта номенклатуры не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as NomenclatureImportCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    const times = Math.max(1, Math.min(5, Number(command.times) || 1));
+    let report = { items: 0, variants: 0, errors: [] as string[] };
+    for (let step = 0; step < times; step += 1) {
+      report = await importNomenclature(opened, filePath, command.category ?? null);
+    }
+    return { ok: true, ...report, message: nomenclatureImportMessage(report) };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof NomenclatureError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось загрузить номенклатуру." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+type NormsImportCommand = {
+  role?: "учёт" | "просмотр" | null;
+  supplyNorm?: string | null;
+  createItems?: boolean;
+  times?: number;
+};
+
+async function runNormsImport(): Promise<
+  { ok: true; count: number; errors: string[]; message: string } | { ok: false; message: string }
+> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const filePath = process.env.LTO_IMPORT_FILE?.trim();
+  if (!dbPath || !commandFile || !filePath) {
+    return { ok: false, message: "Сверка импорта норм не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as NormsImportCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    const times = Math.max(1, Math.min(5, Number(command.times) || 1));
+    let report = { count: 0, errors: [] as string[] };
+    for (let step = 0; step < times; step += 1) {
+      report = await importNorms(opened, filePath, command.supplyNorm ?? null, command.createItems === true);
+    }
+    return { ok: true, ...report, message: normsImportMessage(report.count, report.errors) };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof DirectoryError || error instanceof NomenclatureError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось загрузить нормы." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+type StockImportCommand = {
+  role?: "учёт" | "просмотр" | null;
+  unitId?: number | null;
+  docName?: string | null;
+};
+
+async function runStockImport(): Promise<
+  | {
+      ok: true;
+      accepted: number;
+      skipped: number;
+      readErrors: string[];
+      messages: string[];
+      empty: boolean;
+      message: string;
+    }
+  | { ok: false; message: string }
+> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const filePath = process.env.LTO_IMPORT_FILE?.trim();
+  if (!dbPath || !commandFile || !filePath) {
+    return { ok: false, message: "Сверка импорта остатков не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as StockImportCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    const docName = (command.docName ?? "").trim();
+    const unitId = command.unitId;
+    if (!docName || unitId == null) {
+      return { ok: false, message: "Укажите документ и подразделение из справочника." };
+    }
+    const report = await importStock(opened, filePath, unitId, docName);
+    return { ok: true, ...report, message: stockImportMessage(report) };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof PostError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось загрузить остатки." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+type PersonnelImportCommand = {
+  role?: "учёт" | "просмотр" | null;
+};
+
+async function runPersonnelImport(): Promise<
+  { ok: true; added: number; updated: number; errors: string[]; message: string } | { ok: false; message: string }
+> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const filePath = process.env.LTO_IMPORT_FILE?.trim();
+  if (!dbPath || !commandFile || !filePath) {
+    return { ok: false, message: "Сверка импорта личного состава не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as PersonnelImportCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    const report = await importPersonnel(opened, filePath);
+    return { ok: true, ...report, message: personnelImportMessage(report) };
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof PersonError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось загрузить личный состав." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runNomenclature(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  if (!dbPath || !commandFile) {
+    return { ok: false, message: "Сверка номенклатуры не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as NomenclatureCommand;
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    applyNomenclatureSteps(opened, command.steps);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof NomenclatureError || error instanceof SessionError) {
+      return { ok: false, message: error.message };
+    }
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось изменить номенклатуру." };
+  } finally {
+    clearSession();
+    opened?.close();
+  }
+}
+
+function runEmptyUsers(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  if (!dbPath) {
+    return { ok: false, message: "База не выбрана." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    const result = loginWithDatabase(opened, "nobody", "parol-1234");
+    if (result.ok || !result.message.includes("нет учётных записей")) {
+      return { ok: false, message: "Пустая учётная запись не отклонена." };
+    }
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Проверка пустого входа не выполнена." };
+  } finally {
+    opened?.close();
+  }
+}
+
+function holdLock(): void {
+  const readyFile = process.env.LTO_HOLD_FILE;
+  const stopFile = process.env.LTO_HOLD_STOP;
+  const gotLock = app.requestSingleInstanceLock();
+  if (readyFile) {
+    fs.writeFileSync(readyFile, gotLock ? "locked" : "no", "utf8");
+  }
+  if (!gotLock) {
+    app.exit(2);
+    return;
+  }
+  const timer = setInterval(() => {
+    if (stopFile && fs.existsSync(stopFile)) {
+      clearInterval(timer);
+      app.quit();
+    }
+  }, 100);
+}
+
+function journalQueryFrom(payload: unknown): { dateFrom: string; dateTo: string; unitId: number | null } {
+  const source = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const unitId = typeof source.unitId === "number" && Number.isInteger(source.unitId) ? source.unitId : null;
+  return {
+    dateFrom: typeof source.dateFrom === "string" ? source.dateFrom : "",
+    dateTo: typeof source.dateTo === "string" ? source.dateTo : "",
+    unitId,
+  };
+}
+
+function textField(payload: unknown, key: string): string {
+  if (!payload || typeof payload !== "object" || !(key in payload)) {
+    return "";
+  }
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "string" ? value : "";
+}
+
+function registerIpc(): void {
+  ipcMain.handle("lto:getDatabaseGate", () => {
+    let needsFirstUser = false;
+    if (gate.ok && database) {
+      try {
+        needsFirstUser = userCount(database) === 0;
+      } catch (error) {
+        logLto(error);
+      }
+    }
+    return {
+      ok: gate.ok,
+      schemaVersion: gate.ok ? gate.schemaVersion : undefined,
+      message: gate.ok ? undefined : gate.message,
+      needsFirstUser: gate.ok ? needsFirstUser : undefined,
+    };
+  });
+
+  ipcMain.handle("lto:login", (_event, payload: unknown) => {
+    if (!database || !gate.ok) {
+      return { ok: false, message: gate.ok ? "База не открыта." : gate.message };
+    }
+    try {
+      const result = loginWithDatabase(database, textField(payload, "login"), textField(payload, "password"));
+      if (!result.ok) {
+        clearSession();
+        return result;
+      }
+      establishSession(result.role);
+      return result;
+    } catch (error) {
+      logLto(error);
+      clearSession();
+      return { ok: false, message: "Не удалось выполнить вход." };
+    }
+  });
+
+  ipcMain.handle("lto:createFirstUser", (_event, payload: unknown) => {
+    if (!database || !gate.ok) {
+      return { ok: false as const, message: gate.ok ? "База не открыта." : gate.message };
+    }
+    try {
+      createFirstUser(
+        database,
+        textField(payload, "login"),
+        textField(payload, "password"),
+        textField(payload, "password2"),
+      );
+      establishSession("учёт");
+      return { ok: true as const, role: "учёт" as const };
+    } catch (error) {
+      if (error instanceof UserError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось записать пользователя." };
+    }
+  });
+
+  ipcMain.handle("lto:addUser", (_event, payload: unknown) => {
+    try {
+      assertCanWrite();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      addUser(database, textField(payload, "login"), textField(payload, "password"), textField(payload, "role"));
+      return { ok: true as const };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof UserError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось записать пользователя." };
+    }
+  });
+
+  ipcMain.handle("lto:listUsers", () => withRead((db) => ({ ok: true as const, users: listUsers(db) })));
+
+  ipcMain.handle("lto:logout", () => {
+    clearSession();
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("lto:listStock", (_event, payload: unknown) =>
+    withRead((db) => ({ ok: true as const, rows: listStock(db, textField(payload, "search")) })),
+  );
+
+  ipcMain.handle("lto:listUnits", () => withRead((db) => ({ ok: true as const, units: listUnits(db) })));
+
+  ipcMain.handle("lto:listNomenclature", (_event, payload: unknown) =>
+    withRead((db) => ({
+      ok: true as const,
+      items: listNomenclature(db, textField(payload, "category")),
+    })),
+  );
+
+  ipcMain.handle("lto:createItem", (_event, payload: unknown) =>
+    withWrite((db) => {
+      const input = itemInput(payload);
+      if (!input) {
+        return { ok: false as const, message: "Заполните все поля." };
+      }
+      createItemWithDefaultVariant(db, input.name, input.baseCode, input.uom, input.itemType, input.category);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:importNomenclatureExcel", async (_event, payload: unknown) => {
+    try {
+      assertCanWrite();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const win = BrowserWindow.getFocusedWindow();
+      const openOptions = {
+        title: "Загрузить номенклатуру из Excel",
+        filters: [{ name: "Excel", extensions: ["xlsx"] }],
+        properties: ["openFile"] as ("openFile")[],
+      };
+      const picked = win ? await dialog.showOpenDialog(win, openOptions) : await dialog.showOpenDialog(openOptions);
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      const report = await importNomenclature(database, picked.filePaths[0], textField(payload, "category"));
+      const message = nomenclatureImportMessage(report);
+      if (report.items === 0 && report.variants === 0 && report.errors.length > 0) {
+        return { ok: false as const, message };
+      }
+      return { ok: true as const, cancelled: false as const, message };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof NomenclatureError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось загрузить номенклатуру." };
+    }
+  });
+
+  ipcMain.handle("lto:updateItem", (_event, payload: unknown) =>
+    withWrite((db) => {
+      const input = itemInput(payload);
+      const itemId = numberField(payload, "itemId");
+      if (!input || itemId == null) {
+        return { ok: false as const, message: "Заполните все поля." };
+      }
+      updateItem(db, itemId, input.name, input.baseCode, input.uom, input.itemType, input.category);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:deleteItem", (_event, payload: unknown) =>
+    withWrite((db) => {
+      const itemId = numberField(payload, "itemId");
+      if (itemId == null) {
+        return { ok: false as const, message: "Выберите изделие." };
+      }
+      deleteItem(db, itemId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:addVariant", (_event, payload: unknown) =>
+    withWrite((db) => {
+      const itemId = numberField(payload, "itemId");
+      const sizeName = textField(payload, "sizeName");
+      const fullCode = textField(payload, "fullCode");
+      if (itemId == null || !sizeName.trim() || !fullCode.trim()) {
+        return { ok: false as const, message: "Заполните все поля." };
+      }
+      addSize(db, itemId, sizeName, fullCode);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:updateVariant", (_event, payload: unknown) =>
+    withWrite((db) => {
+      const variantId = numberField(payload, "variantId");
+      const sizeName = textField(payload, "sizeName");
+      const fullCode = textField(payload, "fullCode");
+      if (variantId == null || !sizeName.trim() || !fullCode.trim()) {
+        return { ok: false as const, message: "Заполните все поля." };
+      }
+      updateVariant(db, variantId, sizeName, fullCode);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:deleteVariant", (_event, payload: unknown) =>
+    withWrite((db) => {
+      const variantId = numberField(payload, "variantId");
+      if (variantId == null) {
+        return { ok: false as const, message: "Выберите размер." };
+      }
+      deleteVariant(db, variantId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:listNormChoices", () =>
+    withRead((db) => ({ ok: true as const, items: listNormChoices(db) })),
+  );
+
+  ipcMain.handle("lto:listNorms", (_event, payload: unknown) =>
+    withRead((db) => ({
+      ok: true as const,
+      rows: listSupplyNorms(db, textField(payload, "supplyNorm"), textField(payload, "climate")),
+    })),
+  );
+
+  ipcMain.handle("lto:unitSettings", () =>
+    withRead((db) => ({ ok: true as const, settings: unitSettings(db) })),
+  );
+
+  ipcMain.handle("lto:addUnit", (_event, payload: unknown) =>
+    withDirectory((db) => {
+      addUnit(db, textField(payload, "name"));
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:deleteUnit", (_event, payload: unknown) =>
+    withDirectory((db) => {
+      const unitId = numberField(payload, "unitId");
+      if (unitId == null) {
+        return { ok: false as const, message: "Выберите подразделение." };
+      }
+      deleteUnit(db, unitId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:pickStockImport", async () => {
+    try {
+      assertCanWrite();
+      const win = BrowserWindow.getFocusedWindow();
+      const openOptions = {
+        title: "Импорт серийных остатков",
+        filters: [
+          { name: "Excel", extensions: ["xlsx", "xls"] },
+          { name: "Все файлы", extensions: ["*"] },
+        ],
+        properties: ["openFile"] as ("openFile")[],
+      };
+      const picked = win ? await dialog.showOpenDialog(win, openOptions) : await dialog.showOpenDialog(openOptions);
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      return { ok: true as const, cancelled: false as const, path: picked.filePaths[0] };
+    } catch (error) {
+      if (error instanceof SessionError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось выбрать файл." };
+    }
+  });
+
+  ipcMain.handle("lto:importStockExcel", async (_event, payload: unknown) => {
+    try {
+      assertCanWrite();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const filePath = textField(payload, "path");
+      const docName = textField(payload, "docName").trim();
+      const unitId = numberField(payload, "unitId");
+      if (!filePath || !docName || unitId == null) {
+        return { ok: false as const, message: "Укажите документ и подразделение из справочника." };
+      }
+      const report = await importStock(database, filePath, unitId, docName);
+      const message = stockImportMessage(report);
+      if (report.empty) {
+        return { ok: false as const, message };
+      }
+      return { ok: true as const, cancelled: false as const, message };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof PostError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось загрузить остатки." };
+    }
+  });
+
+  ipcMain.handle("lto:importPersonnelExcel", async () => {
+    try {
+      assertCanWrite();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const win = BrowserWindow.getFocusedWindow();
+      const openOptions = {
+        title: "Загрузить список личного состава из Excel",
+        filters: [
+          { name: "Excel", extensions: ["xlsx"] },
+          { name: "Все файлы", extensions: ["*"] },
+        ],
+        properties: ["openFile"] as ("openFile")[],
+      };
+      const picked = win ? await dialog.showOpenDialog(win, openOptions) : await dialog.showOpenDialog(openOptions);
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      const report = await importPersonnel(database, picked.filePaths[0]);
+      const message = personnelImportMessage(report);
+      if (report.added === 0 && report.updated === 0 && report.errors.length > 0) {
+        return { ok: false as const, message };
+      }
+      return { ok: true as const, cancelled: false as const, message };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof PersonError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось загрузить личный состав." };
+    }
+  });
+
+  ipcMain.handle("lto:importNormsExcel", async (_event, payload: unknown) => {
+    try {
+      assertCanWrite();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const win = BrowserWindow.getFocusedWindow();
+      const openOptions = {
+        title: "Импорт норм из сводной карточки Excel",
+        filters: [
+          { name: "Excel", extensions: ["xlsx"] },
+          { name: "Все файлы", extensions: ["*"] },
+        ],
+        properties: ["openFile"] as ("openFile")[],
+      };
+      const picked = win ? await dialog.showOpenDialog(win, openOptions) : await dialog.showOpenDialog(openOptions);
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      const report = await importNorms(database, picked.filePaths[0], textField(payload, "supplyNorm"), false);
+      return { ok: true as const, cancelled: false as const, message: normsImportMessage(report.count, report.errors) };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof DirectoryError || error instanceof NomenclatureError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: "Не удалось загрузить нормы." };
+    }
+  });
+
+  ipcMain.handle("lto:setNorm", (_event, payload: unknown) =>
+    withDirectory((db) => {
+      const itemId = numberField(payload, "itemId");
+      const quantity = integerField(payload, "quantity");
+      if (itemId == null || quantity == null) {
+        return { ok: false as const, message: "Заполните все поля." };
+      }
+      setSupplyNorm(
+        db,
+        textField(payload, "supplyNorm"),
+        itemId,
+        textField(payload, "climate"),
+        quantity,
+        wearField(payload),
+      );
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:deleteNorm", (_event, payload: unknown) =>
+    withDirectory((db) => {
+      const normId = numberField(payload, "normId");
+      if (normId == null) {
+        return { ok: false as const, message: "Выберите норму." };
+      }
+      deleteSupplyNorm(db, normId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:savePart", (_event, payload: unknown) =>
+    withDirectory((db) => {
+      saveUnitNumber(db, textField(payload, "unitNumber"));
+      saveUnitClimate(db, textField(payload, "climate"));
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:searchVariants", (_event, payload: unknown) =>
+    withRead((db) => ({
+      ok: true as const,
+      rows: searchVariants(db, textField(payload, "text"), booleanField(payload, "onlyInStock")),
+    })),
+  );
+
+  ipcMain.handle("lto:recentVariants", () => withRead((db) => ({ ok: true as const, rows: recentVariants(db) })));
+
+  ipcMain.handle("lto:listWorkOrders", (_event, payload: unknown) =>
+    withRead((db) => ({ ok: true as const, rows: listWorkOrders(db, textField(payload, "search")) })),
+  );
+
+  ipcMain.handle("lto:workOrderItems", (_event, payload: unknown) =>
+    withRead((db) => {
+      const workOrderId = numberField(payload, "workOrderId");
+      return { ok: true as const, rows: workOrderId == null ? [] : workOrderItems(db, workOrderId) };
+    }),
+  );
+
+  ipcMain.handle("lto:remainingItems", (_event, payload: unknown) =>
+    withRead((db) => {
+      const workOrderId = numberField(payload, "workOrderId");
+      return { ok: true as const, rows: workOrderId == null ? [] : remainingItems(db, workOrderId) };
+    }),
+  );
+
+  ipcMain.handle("lto:variantSerials", (_event, payload: unknown) =>
+    withRead((db) => {
+      const variantId = numberField(payload, "variantId");
+      return { ok: true as const, rows: variantId == null ? [] : variantSerials(db, variantId) };
+    }),
+  );
+
+  ipcMain.handle("lto:postBasket", (_event, payload: unknown) =>
+    withPost((db) => {
+      const input = postInput(payload);
+      if (!input) {
+        return { ok: false as const, message: "Корзина пуста. Добавьте позицию из поиска." };
+      }
+      const done = postBasket(db, input);
+      return { ok: true as const, message: done.message };
+    }),
+  );
+
+  ipcMain.handle("lto:summaryCard", (_event, payload: unknown) =>
+    withRead((db) => ({ ok: true as const, card: summaryCard(db, textField(payload, "supplyNorm")) })),
+  );
+
+  ipcMain.handle("lto:listPersonnel", (_event, payload: unknown) =>
+    withRead((db) => ({
+      ok: true as const,
+      rows: listPersonnel(db, textField(payload, "search"), includeExcluded(payload)),
+    })),
+  );
+
+  ipcMain.handle("lto:getPerson", (_event, payload: unknown) =>
+    withRead((db) => {
+      const personId = numberField(payload, "personId");
+      return { ok: true as const, person: personId == null ? null : getPerson(db, personId) };
+    }),
+  );
+
+  ipcMain.handle("lto:personHoldings", (_event, payload: unknown) =>
+    withRead((db) => {
+      const personId = numberField(payload, "personId");
+      return { ok: true as const, rows: personId == null ? [] : holdings(db, personId) };
+    }),
+  );
+
+  ipcMain.handle("lto:personCard", (_event, payload: unknown) =>
+    withRead((db) => {
+      const personId = numberField(payload, "personId");
+      return { ok: true as const, rows: personId == null ? [] : personCard(db, personId) };
+    }),
+  );
+
+  ipcMain.handle("lto:addPerson", (_event, payload: unknown) =>
+    withPost((db) => {
+      addPerson(db, personInput(payload));
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:updatePerson", (_event, payload: unknown) =>
+    withPost((db) => {
+      const personId = numberField(payload, "personId");
+      if (personId == null) {
+        return { ok: false as const, message: "Выберите человека." };
+      }
+      updatePerson(db, personId, personInput(payload));
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:setPersonStatus", (_event, payload: unknown) =>
+    withPost((db) => {
+      const personId = numberField(payload, "personId");
+      if (personId == null) {
+        return { ok: false as const, message: "Выберите человека." };
+      }
+      const status = textField(payload, "status");
+      const order = payload && typeof payload === "object" && "orderExclude" in payload
+        ? (payload as Record<string, unknown>).orderExclude
+        : "";
+      setPersonStatus(db, personId, status, typeof order === "string" ? order : order == null ? null : "");
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:archivePerson", (_event, payload: unknown) =>
+    withPost((db) => {
+      const personId = numberField(payload, "personId");
+      if (personId == null) {
+        return { ok: false as const, message: "Выберите человека." };
+      }
+      archivePerson(db, personId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:issueToPerson", (_event, payload: unknown) =>
+    withPost((db) => {
+      const move = personMove(payload);
+      if (move.unitId == null) {
+        return { ok: false as const, message: "Выберите подразделение из справочника." };
+      }
+      const done = issueToPerson(db, move);
+      return { ok: true as const, message: done.message };
+    }),
+  );
+
+  ipcMain.handle("lto:issueFromPerson", (_event, payload: unknown) =>
+    withPost((db) => {
+      const move = personMove(payload);
+      const unitId = unitFromPerson(db, move.personId);
+      const done = issueToPerson(db, { ...move, unitId });
+      return { ok: true as const, message: done.message };
+    }),
+  );
+
+  ipcMain.handle("lto:returnFromPerson", (_event, payload: unknown) =>
+    withPost((db) => {
+      const move = personMove(payload);
+      const unitId = unitFromPerson(db, move.personId);
+      returnFromPerson(db, { ...move, unitId });
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:addWorkOrder", (_event, payload: unknown) =>
+    withPost((db) => {
+      addWorkOrder(db, textField(payload, "orderNo"), optionalUnitId(payload), textField(payload, "description"));
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:updateWorkOrder", (_event, payload: unknown) =>
+    withPost((db) => {
+      const workOrderId = numberField(payload, "workOrderId");
+      if (workOrderId == null) {
+        return { ok: false as const, message: "Выберите наряд для редактирования." };
+      }
+      updateWorkOrder(db, workOrderId, textField(payload, "orderNo"), optionalUnitId(payload), textField(payload, "description"));
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:deleteWorkOrder", (_event, payload: unknown) =>
+    withPost((db) => {
+      const workOrderId = numberField(payload, "workOrderId");
+      if (workOrderId == null) {
+        return { ok: false as const, message: "Выберите наряд для удаления." };
+      }
+      deleteWorkOrder(db, workOrderId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:addWorkOrderItem", (_event, payload: unknown) =>
+    withPost((db) => {
+      const workOrderId = numberField(payload, "workOrderId");
+      const variantId = numberField(payload, "variantId");
+      const quantity = integerField(payload, "quantity");
+      if (workOrderId == null || variantId == null || quantity == null) {
+        return { ok: false as const, message: "Выберите позицию из результатов поиска." };
+      }
+      addWorkOrderItem(db, workOrderId, variantId, quantity);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:updateWorkOrderItem", (_event, payload: unknown) =>
+    withPost((db) => {
+      const itemId = numberField(payload, "itemId");
+      const quantity = integerField(payload, "quantity");
+      if (itemId == null || quantity == null) {
+        return { ok: false as const, message: "Выберите позицию для изменения количества." };
+      }
+      updateWorkOrderItemQty(db, itemId, quantity);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:deleteWorkOrderItem", (_event, payload: unknown) =>
+    withPost((db) => {
+      const itemId = numberField(payload, "itemId");
+      if (itemId == null) {
+        return { ok: false as const, message: "Выберите позицию для удаления." };
+      }
+      deleteWorkOrderItem(db, itemId);
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:journalOperation", (_event, payload: unknown) =>
+    withRead((db) => ({
+      ok: true as const,
+      operation: operationView(db, reverseTarget(payload)),
+    })),
+  );
+
+  ipcMain.handle("lto:reversePosting", (_event, payload: unknown) =>
+    withReverse((db) => {
+      const count = reversePosting(db, reverseTarget(payload));
+      if (count === 0) {
+        return { ok: false as const, message: "Проводка не найдена." };
+      }
+      return { ok: true as const };
+    }),
+  );
+
+  ipcMain.handle("lto:listJournal", (_event, payload: unknown) =>
+    withRead((db) => ({
+      ok: true as const,
+      ...listJournal(db, journalQueryFrom(payload)),
+    })),
+  );
+
+  ipcMain.handle("lto:exportJournalExcel", async (_event, payload: unknown) => {
+    try {
+      requireSession();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const query = journalQueryFrom(payload);
+      const count = journalExportCount(database, query);
+      const win = BrowserWindow.getFocusedWindow();
+      const saveOptions = {
+        title: "Экспорт журнала",
+        filters: [{ name: "Excel", extensions: ["xlsx"] }],
+      };
+      const picked = win ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
+      if (picked.canceled || !picked.filePath) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      const filePath = ensureXlsxPath(picked.filePath);
+      if (count > JOURNAL_EXPORT_ROW_LIMIT) {
+        const confirmOptions = {
+          type: "question" as const,
+          title: "Экспорт журнала",
+          message: journalExportConfirmText(count),
+          buttons: ["Экспортировать", "Отмена"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        };
+        const answer = win
+          ? await dialog.showMessageBox(win, confirmOptions)
+          : await dialog.showMessageBox(confirmOptions);
+        if (answer.response !== 0) {
+          return { ok: true as const, cancelled: true as const };
+        }
+      }
+      await writeJournalWorkbook(database, filePath, query);
+      return { ok: true as const, cancelled: false as const, message: "Журнал экспортирован в Excel." };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof ReadQueryError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: journalExportMessage(error) };
+    }
+  });
+
+  ipcMain.handle("lto:exportJournalPdf", async (_event, payload: unknown) => {
+    try {
+      requireSession();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const query = journalQueryFrom(payload);
+      const count = journalExportCount(database, query);
+      const win = BrowserWindow.getFocusedWindow();
+      const saveOptions = {
+        title: "Экспорт журнала",
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+      };
+      const picked = win ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
+      if (picked.canceled || !picked.filePath) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      const filePath = ensurePdfPath(picked.filePath);
+      if (count > JOURNAL_EXPORT_ROW_LIMIT) {
+        const confirmOptions = {
+          type: "question" as const,
+          title: "Экспорт журнала",
+          message: journalExportConfirmText(count),
+          buttons: ["Экспортировать", "Отмена"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        };
+        const answer = win
+          ? await dialog.showMessageBox(win, confirmOptions)
+          : await dialog.showMessageBox(confirmOptions);
+        if (answer.response !== 0) {
+          return { ok: true as const, cancelled: true as const };
+        }
+      }
+      await writeJournalPdf(database, filePath, query);
+      return { ok: true as const, cancelled: false as const, message: "Журнал экспортирован в PDF." };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof ReadQueryError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: journalExportMessage(error) };
+    }
+  });
+
+  ipcMain.handle("lto:exportStockExcel", async () => {
+    try {
+      requireSession();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const win = BrowserWindow.getFocusedWindow();
+      const saveOptions = {
+        title: "Экспорт остатков",
+        filters: [{ name: "Excel", extensions: ["xlsx"] }],
+      };
+      const picked = win ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
+      if (picked.canceled || !picked.filePath) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      await writeStockWorkbook(database, ensureXlsxPath(picked.filePath));
+      return { ok: true as const, cancelled: false as const, message: "Остатки экспортированы в Excel." };
+    } catch (error) {
+      if (error instanceof SessionError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: journalExportMessage(error) };
+    }
+  });
+
+  ipcMain.handle("lto:exportStockPdf", async () => {
+    try {
+      requireSession();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const win = BrowserWindow.getFocusedWindow();
+      const saveOptions = {
+        title: "Экспорт остатков",
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+      };
+      const picked = win ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
+      if (picked.canceled || !picked.filePath) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      await writeStockPdf(database, ensurePdfPath(picked.filePath));
+      return { ok: true as const, cancelled: false as const, message: "Остатки экспортированы в PDF." };
+    } catch (error) {
+      if (error instanceof SessionError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: journalExportMessage(error) };
+    }
+  });
+
+  ipcMain.handle("lto:exportPersonCardsPdf", async (_event, payload: unknown) => {
+    try {
+      requireSession();
+      if (!database) {
+        return { ok: false as const, message: "База не открыта." };
+      }
+      const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+      const scope = body.scope === "all" ? "all" : "ids";
+      const ids =
+        scope === "all"
+          ? personnelCardIds(database)
+          : Array.isArray(body.ids)
+            ? body.ids.filter((id): id is number => typeof id === "number" && Number.isFinite(id)).map((id) => Math.trunc(id))
+            : [];
+      if (scope === "all" && ids.length === 0) {
+        return { ok: false as const, message: CARD_PDF_NO_PEOPLE };
+      }
+      if (ids.length === 0) {
+        return { ok: false as const, message: CARD_PDF_EMPTY };
+      }
+      const win = BrowserWindow.getFocusedWindow();
+      const defaultName = typeof body.defaultName === "string" && body.defaultName.trim() ? body.defaultName : "Карточка.pdf";
+      const saveOptions = {
+        title: "Экспорт карточек в PDF",
+        defaultPath: defaultName,
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+      };
+      const picked = win ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
+      if (picked.canceled || !picked.filePath) {
+        return { ok: true as const, cancelled: true as const };
+      }
+      await writeCardsPdf(database, ensurePdfPath(picked.filePath), ids);
+      return { ok: true as const, cancelled: false as const, message: cardPdfSuccess(ids.length) };
+    } catch (error) {
+      if (error instanceof SessionError || error instanceof CardPdfError) {
+        return { ok: false as const, message: error.message };
+      }
+      logLto(error);
+      return { ok: false as const, message: journalExportMessage(error) };
+    }
+  });
+}
+
+function integerField(payload: unknown, key: string): number | null {
+  if (!payload || typeof payload !== "object" || !(key in payload)) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
+function wearField(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object" || !("wearYears" in payload)) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>).wearYears;
+  if (value == null || value === "") {
+    return null;
+  }
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function numberField(payload: unknown, key: string): number | null {
+  if (!payload || typeof payload !== "object" || !(key in payload)) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
+}
+
+function itemInput(payload: unknown): {
+  name: string;
+  baseCode: string;
+  uom: string;
+  itemType: "qty" | "serial";
+  category: string;
+} | null {
+  const name = textField(payload, "name").trim();
+  const baseCode = textField(payload, "baseCode").trim();
+  const uom = textField(payload, "uom").trim();
+  const itemType = textField(payload, "itemType");
+  const category = textField(payload, "category");
+  if (!name || !uom || !baseCode) {
+    return null;
+  }
+  if (itemType !== "qty" && itemType !== "serial") {
+    return null;
+  }
+  return { name, baseCode, uom, itemType, category };
+}
+
+function includeExcluded(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || !("includeExcluded" in payload)) {
+    return true;
+  }
+  return (payload as Record<string, unknown>).includeExcluded !== false;
+}
+
+function booleanField(payload: unknown, key: string): boolean {
+  if (!payload || typeof payload !== "object" || !(key in payload)) {
+    return false;
+  }
+  return (payload as Record<string, unknown>)[key] === true;
+}
+
+function optionalUnitId(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object" || !("unitId" in payload)) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>).unitId;
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
+}
+
+function personInput(payload: unknown): PersonInput {
+  const source = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const text = (key: string) => (typeof source[key] === "string" ? source[key] : "");
+  const measure = (key: string) => {
+    const value = source[key];
+    if (value == null || value === "") {
+      return null;
+    }
+    return typeof value === "number" ? value : Number(String(value).replace(",", "."));
+  };
+  return {
+    rank: text("rank"),
+    lastName: text("lastName"),
+    firstName: text("firstName"),
+    patronymic: text("patronymic"),
+    subdivision: text("subdivision"),
+    supplyNorm: text("supplyNorm"),
+    orderEnroll: text("orderEnroll"),
+    orderExclude: text("orderExclude"),
+    certificate: text("certificate"),
+    height: measure("height"),
+    neck: measure("neck"),
+    chest: measure("chest"),
+    headwear: text("headwear"),
+    footwear: text("footwear"),
+    clothingSize: text("clothingSize"),
+  };
+}
+
+function personMove(payload: unknown): {
+  personId: number;
+  docName: string;
+  docDate: string;
+  unitId: number | null;
+  workOrderId: number | null;
+  lines: Array<{ variantId: number; qty?: number; sn?: string | null }>;
+} {
+  const source = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const lines = Array.isArray(source.lines) ? source.lines : [];
+  return {
+    personId: typeof source.personId === "number" ? source.personId : 0,
+    docName: typeof source.docName === "string" ? source.docName : "",
+    docDate: typeof source.docDate === "string" ? source.docDate : "",
+    unitId: typeof source.unitId === "number" ? source.unitId : null,
+    workOrderId: typeof source.workOrderId === "number" ? source.workOrderId : null,
+    lines: lines.flatMap((line) => {
+      if (!line || typeof line !== "object") {
+        return [];
+      }
+      const row = line as Record<string, unknown>;
+      if (typeof row.variantId !== "number") {
+        return [];
+      }
+      return [
+        {
+          variantId: row.variantId,
+          qty: typeof row.qty === "number" ? row.qty : undefined,
+          sn: typeof row.sn === "string" ? row.sn : null,
+        },
+      ];
+    }),
+  };
+}
+
+function postInput(payload: unknown): {
+  opType: "IN" | "OUT";
+  docName: string;
+  docDate: string;
+  unitId: number | null;
+  workOrderId: number | null;
+  lines: Array<{
+    variantId: number;
+    qty?: number;
+    sn?: string | null;
+    category?: number | null;
+    manufactureYear?: number | null;
+  }>;
+} | null {
+  if (!payload || typeof payload !== "object") {
+    return null;
+  }
+  const source = payload as Record<string, unknown>;
+  const opType = source.opType === "OUT" ? "OUT" : "IN";
+  const lines = Array.isArray(source.lines) ? source.lines : [];
+  return {
+    opType,
+    docName: typeof source.docName === "string" ? source.docName : "",
+    docDate: typeof source.docDate === "string" ? source.docDate : "",
+    unitId: optionalUnitId(payload),
+    workOrderId:
+      typeof source.workOrderId === "number" && Number.isInteger(source.workOrderId) ? source.workOrderId : null,
+    lines: lines.flatMap((line) => {
+      if (!line || typeof line !== "object") {
+        return [];
+      }
+      const row = line as Record<string, unknown>;
+      if (typeof row.variantId !== "number" || !Number.isInteger(row.variantId)) {
+        return [];
+      }
+      return [
+        {
+          variantId: row.variantId,
+          qty: typeof row.qty === "number" ? row.qty : undefined,
+          sn: typeof row.sn === "string" ? row.sn : null,
+          category: typeof row.category === "number" ? row.category : null,
+          manufactureYear: typeof row.manufactureYear === "number" ? row.manufactureYear : null,
+        },
+      ];
+    }),
+  };
+}
+
+function withPost<T>(run: (db: Database.Database) => T): T | { ok: false; message: string } {
+  try {
+    assertCanWrite();
+    if (!database) {
+      return { ok: false, message: "База не открыта." };
+    }
+    return run(database);
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof PostError || error instanceof PersonError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось провести операцию. Подробности в журнале приложения." };
+  }
+}
+
+function reverseTarget(payload: unknown): ReverseTarget {
+  const postingId = textField(payload, "postingId").trim();
+  return { postingId: postingId || null, journalId: numberField(payload, "journalId") };
+}
+
+function withReverse<T>(run: (db: Database.Database) => T): T | { ok: false; message: string } {
+  try {
+    assertCanWrite();
+    if (!database) {
+      return { ok: false, message: "База не открыта." };
+    }
+    return run(database);
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof ReverseError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось отменить операцию." };
+  }
+}
+
+function withDirectory<T>(run: (db: Database.Database) => T): T | { ok: false; message: string } {
+  try {
+    assertCanWrite();
+    if (!database) {
+      return { ok: false, message: "База не открыта." };
+    }
+    return run(database);
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof DirectoryError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось сохранить." };
+  }
+}
+
+function withWrite<T>(run: (db: Database.Database) => T): T | { ok: false; message: string } {
+  try {
+    assertCanWrite();
+    if (!database) {
+      return { ok: false, message: "База не открыта." };
+    }
+    return run(database);
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof NomenclatureError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось изменить номенклатуру." };
+  }
+}
+
+function withRead<T>(read: (db: Database.Database) => T): T | { ok: false; message: string } {
+  try {
+    requireSession();
+    if (!database) {
+      return { ok: false, message: "База не открыта." };
+    }
+    return read(database);
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof ReadQueryError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось прочитать данные." };
+  }
+}
+
+function createWindow(): void {
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 720,
+    minWidth: 900,
+    minHeight: 580,
+    show: false,
+    title: "ЛТО — Складской учёт",
+    webPreferences: {
+      preload: path.join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.on("ready-to-show", () => win.show());
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  } else {
+    void win.loadFile(path.join(__dirname, "../renderer/index.html"));
+  }
+}
+
+function closeDatabase(): void {
+  database?.close();
+  database = null;
+  clearSession();
+}
+
+if (process.env.LTO_HOLD_FILE) {
+  void app.whenReady().then(holdLock);
+} else if (process.env.LTO_VERIFY === "1") {
+  void app.whenReady().then(() => {
+    const result = readGate(process.env.LTO_DB_PATH);
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_STOCK_IMPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runStockImport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PERSONNEL_IMPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runPersonnelImport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_NORMS_IMPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runNormsImport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_NOMENCLATURE_IMPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runNomenclatureImport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_NOMENCLATURE === "1") {
+  void app.whenReady().then(() => {
+    const result = runNomenclature();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_DIRECTORY === "1") {
+  void app.whenReady().then(() => {
+    const result = runDirectory();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_JOURNAL_EXPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runJournalExport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_JOURNAL_PDF === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runJournalPdf();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_STOCK_EXPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runStockExport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_STOCK_PDF === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runStockPdf();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_CARDS_PDF === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runCardsPdf();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_USERS === "1") {
+  void app.whenReady().then(() => {
+    const result = runUsers();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_SUMMARY === "1") {
+  void app.whenReady().then(() => {
+    const result = runSummary();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PERSONNEL === "1") {
+  void app.whenReady().then(() => {
+    const result = runPersonnel();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_POSTING === "1") {
+  void app.whenReady().then(() => {
+    const result = runPosting();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_REVERSE === "1") {
+  void app.whenReady().then(() => {
+    const result = runReverse();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_READ_PARITY === "1" || process.env.LTO_READ_PARITY === "empty") {
+  void app.whenReady().then(() => {
+    const result = process.env.LTO_READ_PARITY === "empty" ? runEmptyUsers() : runCompare();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.exit(2);
+  } else {
+    void app.whenReady().then(() => {
+      const dbPath = windowDatabasePath();
+      gate = readGate(dbPath);
+      if (gate.ok) {
+        try {
+          holdDatabase(dbPath);
+        } catch (error) {
+          gate = {
+            ok: false,
+            message: error instanceof DatabaseGateError ? error.message : "Не удалось прочитать базу.",
+          };
+        }
+      }
+      registerIpc();
+      createWindow();
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          createWindow();
+        }
+      });
+    });
+    app.on("second-instance", () => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (win) {
+        if (win.isMinimized()) {
+          win.restore();
+        }
+        win.focus();
+      }
+    });
+    app.on("window-all-closed", () => {
+      closeDatabase();
+      if (process.platform !== "darwin") {
+        app.quit();
+      }
+    });
+  }
+}
