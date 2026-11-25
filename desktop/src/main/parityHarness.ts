@@ -15,16 +15,25 @@ import {
   directoryBaseline,
   exportBaseline,
   exportLimitBaseline,
+  importBaseline,
+  makeItem,
   nomenclatureBaseline,
   personnelBaseline,
   postingBaseline,
   reverseBaseline,
   stockBaseline,
+  stockImportBaseline,
   summaryBaseline,
 } from "./parityBaseline";
 import { summaryCard, summaryProjection } from "./summary";
 import { addUser } from "./users";
 import { JOURNAL_EXPORT_ROW_LIMIT } from "../shared/journal";
+import {
+  prepareNomenclatureFiles,
+  prepareNormsFiles,
+  preparePersonnelFiles,
+  prepareStockFiles,
+} from "./importFixtures";
 
 /**
  * Подготовка баз и снимков состояния для сверки.
@@ -48,6 +57,7 @@ export type BaselineKind =
   | "cards"
   | "cards-plain"
   | "cards-archived"
+  | "import"
   | "users";
 
 const BASELINES: Partial<Record<BaselineKind, (db: Database.Database) => void>> = {
@@ -58,6 +68,7 @@ const BASELINES: Partial<Record<BaselineKind, (db: Database.Database) => void>> 
   personnel: personnelBaseline,
   summary: summaryBaseline,
   export: exportBaseline,
+  import: importBaseline,
   users: () => {
     // База пользователей пустая: записи создаёт сценарий.
   },
@@ -103,6 +114,15 @@ export function buildBaseline(db: Database.Database, kind: string): void {
   }
   if (kind === "cards-archived") {
     cardsBaseline(db, "archived");
+    return;
+  }
+  if (kind === "stock-import") {
+    const meta = stockImportBaseline(db);
+    fs.writeFileSync(
+      path.join(path.dirname(db.name), "meta.json"),
+      JSON.stringify(meta, null, 1),
+      "utf8",
+    );
     return;
   }
   const build = BASELINES[kind as BaselineKind];
@@ -156,6 +176,29 @@ export function usersSnapshot(db: Database.Database): unknown[] {
 export function writeSnapshot(filePath: string, payload: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(payload, null, 1), "utf8");
+}
+
+/**
+ * Готовит тестовые книги для сверки импорта.
+ * Вид выбирается по названию: у каждого импорта свой набор файлов.
+ */
+export async function prepareImportFiles(kind: string, folder: string): Promise<string[]> {
+  switch (kind) {
+    case "nomenclature":
+      await prepareNomenclatureFiles(folder);
+      return ["flight.xlsx", "warn.xlsx", "pdi.xlsx", "dup.xlsx", "empty.xlsx", "bad.bin"];
+    case "norms":
+      await prepareNormsFiles(folder);
+      return ["norm.xlsx", "summary.xlsx", "list-45.xlsx", "create.xlsx", "empty.xlsx", "bad.bin"];
+    case "personnel":
+      await preparePersonnelFiles(folder);
+      return ["list.xlsx", "sheet45.xlsx", "update.xlsx", "empty.xlsx", "bad.bin"];
+    case "stock":
+      await prepareStockFiles(folder);
+      return ["empty.xlsx", "bad.bin"];
+    default:
+      throw new Error(`Неизвестный набор книг: ${kind}`);
+  }
 }
 
 export { compareDump };

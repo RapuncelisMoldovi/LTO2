@@ -687,6 +687,31 @@ export function cardsBaseline(db: Database.Database, kind: "full" | "plain" | "a
   db.prepare("UPDATE personnel SET archived = 1 WHERE id = ?").run(archived);
 }
 
+/**
+ * База для сверки импорта номенклатуры: одно изделие, номер которого
+ * встречается в тестовых книгах.
+ */
+export function importBaseline(db: Database.Database): void {
+  const item = makeItem(db, "Запас", "4400000601", "qty");
+  db.prepare(
+    "INSERT INTO variants(item_id, size_name, full_code) VALUES (?, 'Без размера', '4400000601')",
+  ).run(item.itemId);
+}
+
+/** База для сверки импорта серийных остатков. */
+export function stockImportBaseline(db: Database.Database): { unitId: number; docName: string } {
+  const unitId = addUnit(db, "Цех");
+  const serial = makeItem(db, "Куртка", "1000000001", "serial");
+  db.prepare(
+    "INSERT INTO variants(item_id, size_name, full_code) VALUES (?, 'без размера', '1000000001')",
+  ).run(serial.itemId);
+  const qty = makeItem(db, "Ведро", "1000000002", "qty");
+  db.prepare(
+    "INSERT INTO variants(item_id, size_name, full_code) VALUES (?, 'без размера', '1000000002')",
+  ).run(qty.itemId);
+  return { unitId, docName: "Импорт остатков" };
+}
+
 export function postingBaseline(db: Database.Database): void {
   const unitId = addUnit(db, "Цех проведения");
   const main = makeItem(db, "Приход общий", "4400000601", "qty");

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSchemaCopy } from "./pythonDb.mjs";
+import { createSchemaCopy } from "./dbTools.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dbPath = createSchemaCopy();

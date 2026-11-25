@@ -1,4 +1,4 @@
-/** Лимит экрана и выгрузки журнала. Совпадает с JOURNAL_EXPORT_ROW_LIMIT в database.py. */
+/** Лимит экрана и выгрузки журнала. */
 export const JOURNAL_EXPORT_ROW_LIMIT = 10_000;
 
 export type JournalRecord = {

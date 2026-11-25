@@ -94,3 +94,307 @@ export async function prepareNomenclatureFiles(folder: string): Promise<void> {
   await saveEmpty(path.join(folder, "empty.xlsx"));
   saveBad(path.join(folder, "bad.bin"));
 }
+
+const NORM_HEADER = [
+  "Наименование \nматериальных \nсредств",
+  "Номенклатурный \nномер",
+  "Единица измерения",
+  "Количество",
+  "Жаркий климат",
+  "Умеренный климат",
+  "Холодный климат",
+  "Особо холодный климат",
+];
+
+/** Книга норм: строки по климатам, дробное количество, позиция не в списке. */
+export async function saveNorms(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Лист1");
+  sheet.addRow(NORM_HEADER);
+  sheet.addRow(["Позиция раз", "4400001001", "шт", 1, 3, 4, 0, 5]);
+  sheet.addRow(["Позиция два", "4400001002", "шт", "2,5", 1.5, null, null, null]);
+  sheet.addRow(["Нет в списке", "4400001999", "шт", 1, 2, 2, 2, 2]);
+  sheet.addRow(["Без номера", "б/н", "шт", 1, 1, 1, 1, 1]);
+  await saveBook(book, path);
+}
+
+/** Книга сводной карточки: климатические колонки без количества. */
+export async function saveNormsSummary(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Сводная карточка ИТС");
+  sheet.addRow([
+    "Наименование",
+    "Номенклатурный номер",
+    "Жаркий климат",
+    "Умеренный климат",
+    "Холодный климат",
+    "Особо холодный климат",
+  ]);
+  sheet.addRow(["Позиция два", "4400001002", null, 2, null, null]);
+  await saveBook(book, path);
+}
+
+/** Книга норм 45: лист с другим названием. */
+export async function saveNormsList45(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Данные");
+  sheet.addRow(NORM_HEADER);
+  sheet.addRow(["Позиция раз", "4400001001", "шт", 1, null, 6, null, null]);
+  await saveBook(book, path);
+}
+
+/** Книга норм с новой позицией: её надо создать в номенклатуре. */
+export async function saveNormsCreate(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Лист1");
+  sheet.addRow(NORM_HEADER);
+  sheet.addRow(["Новая позиция", "4400001003", "пар", 1, 2, null, null, null]);
+  await saveBook(book, path);
+}
+
+/** Готовит набор книг для сверки импорта норм. */
+export async function prepareNormsFiles(folder: string): Promise<void> {
+  fs.mkdirSync(folder, { recursive: true });
+  await saveNorms(path.join(folder, "norm.xlsx"));
+  await saveNormsSummary(path.join(folder, "summary.xlsx"));
+  await saveNormsList45(path.join(folder, "list-45.xlsx"));
+  await saveNormsCreate(path.join(folder, "create.xlsx"));
+  await saveEmpty(path.join(folder, "empty.xlsx"));
+  saveBad(path.join(folder, "bad.bin"));
+}
+
+const PERSON_HEADER = [
+  "Воинское звание*",
+  "Фамилия*",
+  "Имя*",
+  "Отчество*",
+  "Подразделение*",
+  "Приказ о зачислении*",
+  "Приказ об исключении",
+  "Номер и дата справки",
+  "Рост",
+  "Окружность шеи",
+  "Окружность груди",
+  "Головной убор",
+  "Обувь",
+  "Размер одежды",
+  "Норма снабжения*",
+];
+
+type PersonRow = Array<string | number | null>;
+
+function personRow(
+  rank: string,
+  last: string,
+  first: string,
+  patronymic: string,
+  unit: string,
+  enroll: string,
+  exclude: string | null,
+  certificate: string | null,
+  height: number | null,
+  neck: number | null,
+  chest: number | null,
+  head: string | null,
+  foot: string | null,
+  cloth: string | null,
+  norm: string,
+): PersonRow {
+  return [
+    rank,
+    last,
+    first,
+    patronymic,
+    unit,
+    enroll,
+    exclude,
+    certificate,
+    height,
+    neck,
+    chest,
+    head,
+    foot,
+    cloth,
+    norm,
+  ];
+}
+
+/** Книга личного состава: полная строка, пустая, неполная, исключённый. */
+export async function savePersonnelList(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Список 44");
+  sheet.addRow(PERSON_HEADER);
+  sheet.addRow(
+    personRow(
+      "ряд",
+      "Тестов",
+      "Тест",
+      "Тестович",
+      "Цех",
+      "приказ 1",
+      null,
+      "справка 1",
+      180,
+      40.5,
+      96,
+      "56",
+      "42",
+      "48",
+      "44",
+    ),
+  );
+  sheet.addRow(new Array(PERSON_HEADER.length).fill(null));
+  sheet.addRow(
+    personRow(
+      "ряд",
+      "Неполный",
+      "Тест",
+      "Тестович",
+      "Цех",
+      "приказ 1",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "44",
+    ),
+  );
+  sheet.addRow(
+    personRow(
+      "ряд",
+      "Исключённый",
+      "Тест",
+      "Тестович",
+      "Цех",
+      "приказ 1",
+      "приказ 2",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "44",
+    ),
+  );
+  sheet.addRow(
+    personRow(
+      "ряд",
+      "Другая норма",
+      "Тест",
+      "Тестович",
+      "Цех",
+      "приказ 1",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "45",
+    ),
+  );
+  await saveBook(book, path);
+}
+
+/** Книга личного состава 45: на одну колонку меньше. */
+export async function savePersonnelSheet45(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Список 45");
+  sheet.addRow(PERSON_HEADER.slice(0, -1));
+  sheet.addRow(
+    personRow(
+      "ряд",
+      "Листовой",
+      "Норм",
+      "Нормович",
+      "Цех",
+      "приказ 5",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "44",
+    ).slice(0, -1),
+  );
+  await saveBook(book, path);
+}
+
+/** Книга личного состава: изменение звания. */
+export async function savePersonnelUpdate(path: string): Promise<void> {
+  const book = newBook();
+  const sheet = book.addWorksheet("Список 44");
+  sheet.addRow(PERSON_HEADER);
+  sheet.addRow(
+    personRow(
+      "старший",
+      "Тестова",
+      "Проверка",
+      "Тестовна",
+      "Цех",
+      "приказ 2",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "44",
+    ),
+  );
+  await saveBook(book, path);
+}
+
+/** Готовит набор книг для сверки импорта личного состава. */
+export async function preparePersonnelFiles(folder: string): Promise<void> {
+  fs.mkdirSync(folder, { recursive: true });
+  await savePersonnelList(path.join(folder, "list.xlsx"));
+  await savePersonnelSheet45(path.join(folder, "sheet45.xlsx"));
+  await savePersonnelUpdate(path.join(folder, "update.xlsx"));
+  await saveEmpty(path.join(folder, "empty.xlsx"));
+  saveBad(path.join(folder, "bad.bin"));
+}
+
+/** Готовит набор книг для сверки импорта серийных остатков. */
+export async function prepareStockFiles(folder: string): Promise<void> {
+  fs.mkdirSync(folder, { recursive: true });
+  const header = [
+    "Номенклатурный номер",
+    "Наименование",
+    "Ед. изм.",
+    "Заводской номер",
+    "Год выпуска",
+  ];
+  const book = newBook();
+  const sheet = book.addWorksheet("Лист1");
+  sheet.addRow(header);
+  sheet.addRow(["1000000001", "Другое имя", "шт", "SN-1", 2024]);
+  sheet.addRow(["1000000001", "Куртка", "шт", "", 2024]);
+  sheet.addRow(["1000000002", "Ведро", "шт", "SN-2", 2024]);
+  sheet.addRow(["0000000000", "Нет в справочнике", "шт", "SN-3", 2024]);
+  sheet.addRow(["1000000001", "Куртка", "шт", "SN-1", 2024]);
+  sheet.addRow(["1000000001", "Куртка", "шт", "SN-4", null]);
+  sheet.addRow(["", "Без номера", "шт", "SN-X", 2024]);
+  sheet.addRow(["1000000001", "Куртка", "шт", "SN-5", 2020]);
+  await saveBook(book, path.join(folder, "stock.xlsx"));
+
+  const headerOnly = newBook();
+  headerOnly.addWorksheet("Лист1").addRow(header);
+  await saveBook(headerOnly, path.join(folder, "header.xlsx"));
+
+  await saveEmpty(path.join(folder, "empty.xlsx"));
+  saveBad(path.join(folder, "bad.bin"));
+}

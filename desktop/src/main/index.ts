@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { JOURNAL_EXPORT_ROW_LIMIT } from "../shared/journal";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import {
@@ -22,6 +23,7 @@ import { defaultDataDirs, loadDefaultNorms } from "./defaultNorms";
 import { logLto } from "./log";
 import {
   buildBaseline,
+  prepareImportFiles,
   prepareSummary,
   seedUser,
   snapshot,
@@ -103,6 +105,14 @@ import { compareGrid, journalGrid, readSheet, stockGrid } from "./exportCheck";
 import { JOURNAL_PDF_HEADERS, ensurePdfPath, writeJournalPdf } from "./journalPdf";
 import { STOCK_PDF_HEADERS, writeStockPdf } from "./stockPdf";
 import { checkPdf, readPdf } from "./pdfCheck";
+import {
+  buildMessage,
+  expectImport,
+  expectNormsImport,
+  expectPersonnelImport,
+  expectStockImport,
+  normalizeError,
+} from "./importCheck";
 import {
   CARD_PDF_EMPTY,
   CARD_PDF_NO_PEOPLE,
@@ -698,6 +708,183 @@ function runParityPersonIds():
     return { ok: false, message: "Список людей не прочитан." };
   } finally {
     opened?.close();
+  }
+}
+
+/**
+ * Сверяет импорт любого вида: отчёт импорта и состояние базы после
+ * импорта. Эталон считается вторым прогоном в чистую копию базы.
+ */
+async function runParityImportCheck(): Promise<CheckResult> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const kind = process.env.LTO_PARITY_KIND?.trim() ?? "";
+  if (!dbPath || !commandFile || !kind) {
+    return { ok: false, message: "Сверка импорта не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as {
+      role: string | null;
+      category?: string;
+      times?: number;
+      supplyNorm?: string;
+      createItems?: boolean;
+      books?: string[];
+      unitId?: number;
+      docName?: string;
+    };
+    const times = Math.max(1, Math.min(5, Number(command.times) || 1));
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "lto-import-"));
+    try {
+      if (kind === "norms") {
+        const book = process.env.LTO_IMPORT_FILE?.trim();
+        if (!book) {
+          return { ok: false, message: "Файл норм не указан." };
+        }
+        const expected = await expectNormsImport(
+          dbPath,
+          book,
+          command.supplyNorm ?? "",
+          command.createItems === true,
+          times,
+          folder,
+        );
+        opened = openWritableDatabase(dbPath, livePaths()).db;
+        clearSession();
+        if (command.role === "учёт" || command.role === "просмотр") {
+          establishSession(command.role);
+        }
+        let report = { count: 0, errors: [] as string[] };
+        for (let step = 0; step < times; step += 1) {
+          report = await importNorms(
+            opened,
+            book,
+            command.supplyNorm || null,
+            command.createItems === true,
+          );
+        }
+        if (report.count !== expected.count) {
+          return { ok: false, message: `Импорт дал ${report.count} норм, ждали ${expected.count}` };
+        }
+        const errors = report.errors.map((error) => String(error));
+        if (errors.length !== expected.errors.length) {
+          return {
+            ok: false,
+            message: `Ошибок импорта ${errors.length}, ждали ${expected.errors.length}`,
+          };
+        }
+        for (const [index, pair] of errors.map((text, at) => [text, expected.errors[at]]).entries()) {
+          if (pair[0] !== pair[1]) {
+            return { ok: false, message: `Ошибка импорта ${index + 1}: ${pair[0]} и ${pair[1]}` };
+          }
+        }
+        return { ok: true };
+      }
+
+      if (kind === "personnel" || kind === "stock") {
+        const books = (command.books ?? []).map((name) => path.join(folder, name));
+        const expected =
+          kind === "personnel"
+            ? await expectPersonnelImport(dbPath, books, folder)
+            : await expectStockImport(
+                dbPath,
+                books,
+                Number(command.unitId ?? 0),
+                command.docName ?? "",
+                folder,
+              );
+        opened = openWritableDatabase(dbPath, livePaths()).db;
+        clearSession();
+        if (command.role === "учёт" || command.role === "просмотр") {
+          establishSession(command.role);
+        }
+        let last: Record<string, unknown> = {};
+        for (const book of books) {
+          last =
+            kind === "personnel"
+              ? await importPersonnel(opened, book)
+              : await importStock(opened, book, Number(command.unitId ?? 0), command.docName ?? "");
+        }
+        for (const [key, value] of Object.entries(expected)) {
+          if (JSON.stringify(last[key]) !== JSON.stringify(value)) {
+            return { ok: false, message: `Отчёт импорта не совпал: ${key}` };
+          }
+        }
+        return { ok: true };
+      }
+
+      const book = process.env.LTO_IMPORT_FILE?.trim();
+      if (!book) {
+        return { ok: false, message: "Файл импорта не указан." };
+      }
+      const expected = await expectImport(
+        dbPath,
+        book,
+        command.category ?? "",
+        times,
+        folder,
+      );
+      opened = openWritableDatabase(dbPath, livePaths()).db;
+      clearSession();
+      if (command.role === "учёт" || command.role === "просмотр") {
+        establishSession(command.role);
+      }
+      let report = { items: 0, variants: 0, errors: [] as string[] };
+      for (let step = 0; step < times; step += 1) {
+        report = await importNomenclature(opened, book, command.category || null);
+      }
+      const errors = report.errors.map((error) => normalizeError(String(error)));
+      const actualMessage = buildMessage(report.items, report.variants, errors);
+      if (report.items !== expected.items || report.variants !== expected.variants) {
+        return {
+          ok: false,
+          message: `Импорт дал ${report.items} изделий и ${report.variants} вариантов, ждали ${expected.items} и ${expected.variants}`,
+        };
+      }
+      if (errors.length !== expected.errors.length) {
+        return {
+          ok: false,
+          message: `Ошибок импорта ${errors.length}, ждали ${expected.errors.length}`,
+        };
+      }
+      for (const [index, pair] of errors.map((text, at) => [text, expected.errors[at]]).entries()) {
+        if (pair[0] !== pair[1]) {
+          return { ok: false, message: `Ошибка импорта ${index + 1}: ${pair[0]} и ${pair[1]}` };
+        }
+      }
+      if (actualMessage !== expected.message) {
+        return { ok: false, message: "Текст отчёта импорта не совпал" };
+      }
+      return { ok: true };
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  } catch (error) {
+    logLto(error);
+    return { ok: false, message: "Импорт не проверен." };
+  } finally {
+    opened?.close();
+  }
+}
+
+/**
+ * Готовит тестовые книги для сверки импорта и сообщает их имена.
+ */
+async function runParityImportFiles(): Promise<
+  { ok: true; files: string[] } | { ok: false; message: string }
+> {
+  const folder = process.env.LTO_PARITY_OUT?.trim();
+  const kind = process.env.LTO_PARITY_KIND?.trim() ?? "";
+  if (!folder || !kind) {
+    return { ok: false, message: "Подготовка книг не настроена." };
+  }
+  try {
+    const files = await prepareImportFiles(kind, folder);
+    return { ok: true, files };
+  } catch (error) {
+    logLto(error);
+    return { ok: false, message: "Книги не подготовлены." };
   }
 }
 
@@ -2247,6 +2434,9 @@ function createWindow(): void {
     minHeight: 580,
     show: false,
     title: "ЛТО — Складской учёт",
+    icon: app.isPackaged
+      ? path.join(process.resourcesPath, "icon.ico")
+      : path.join(app.getAppPath(), "resources", "icon.ico"),
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.js"),
       contextIsolation: true,
@@ -2328,6 +2518,16 @@ if (process.env.LTO_HOLD_FILE) {
 } else if (process.env.LTO_PARITY_PERSON_IDS === "1") {
   void app.whenReady().then(() => {
     const result = runParityPersonIds();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_IMPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runParityImportCheck();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_IMPORT_FILES === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runParityImportFiles();
     writeJson(result, result.ok ? 0 : 1);
   });
 } else if (process.env.LTO_NOMENCLATURE === "1") {

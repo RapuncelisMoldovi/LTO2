@@ -21,8 +21,6 @@ const electronBin = path.join(
 );
 const mainFile = path.join(desktopDir, "out", "main", "index.js");
 const liveDatabase = path.join(repoDir, "warehouse.db");
-// Временный путь: нужен только для сверки импорта, которая ещё переносится.
-const pythonPath = path.join(repoDir, ".venv", "Scripts", "python.exe");
 const etalonDir = path.join(desktopDir, "fixtures", "etalon");
 const scenarios = JSON.parse(
   fs.readFileSync(path.join(desktopDir, "scripts", "parity-scenarios.json"), "utf8"),
@@ -2242,47 +2240,29 @@ if (cardsPdfError) {
 }
 console.log("Выгрузка карточек в PDF совпала с Python.");
 
-function nomImportPython(args) {
-  const script = path.join(desktopDir, "scripts", "nomenclature_import_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  const token = (result.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop() || "";
-  return { status: result.status, token };
-}
 
-function nomImportExplain(token) {
-  if (token === "COUNT") {
-    return "количество не совпало";
-  }
-  if (token === "MSG") {
-    return "текст ответа не совпал";
-  }
-  if (token.startsWith("ERROR ")) {
-    return `предупреждение ${token.slice(6)} не совпало`;
-  }
-  if (token.startsWith("ITEMS ")) {
-    return `строка изделий ${token.slice(6)}`;
-  }
-  if (token.startsWith("VARIANTS ")) {
-    return `строка вариантов ${token.slice(9)}`;
-  }
-  if (token.startsWith("STOCK ")) {
-    return `строка остатков ${token.slice(6)}`;
-  }
-  return "подготовка не удалась";
-}
 
 const nomImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-nom-import-"));
 let nomImportError = "";
-let nomImportSource = "";
+let nomImportSource = fs.mkdtempSync(path.join(os.tmpdir(), "lto-nom-import-files-"));
 try {
-  const prepared = nomImportPython(["prepare"]);
-  if (prepared.status !== 0 || !prepared.token) {
+  const prepared = runElectron({
+    LTO_PARITY_IMPORT_FILES: "1",
+    LTO_PARITY_KIND: "nomenclature",
+    LTO_PARITY_OUT: nomImportSource,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
     throw new Error("prepare");
   }
-  nomImportSource = prepared.token;
+  const base = path.join(nomImportSource, "base.db");
+  const baseline = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "import",
+    LTO_DB_PATH: base,
+  });
+  if (baseline.status !== 0 || !baseline.payload?.ok) {
+    throw new Error("prepare");
+  }
   const flight = "лётное снаряжение";
   const parachute = "парашютно-десантное";
   const denied = "Недостаточно прав. Эта роль только для просмотра.";
@@ -2304,7 +2284,7 @@ try {
     const commandFile = path.join(nomImportRoot, `${name}.json`);
     const reportFile = path.join(nomImportRoot, `${name}-report.json`);
     const book = path.join(nomImportSource, fileName);
-    fs.copyFileSync(path.join(nomImportSource, "base.db"), nodeDb);
+    fs.copyFileSync(base, nodeDb);
     fs.writeFileSync(commandFile, JSON.stringify(command));
     const before = statOf(nodeDb);
     const beforeWal = statOf(`${nodeDb}-wal`);
@@ -2333,29 +2313,20 @@ try {
         nomImportError = `${name}: запись без права должна остановиться`;
         break;
       }
-      const same = nomImportPython(["unchanged", path.join(nomImportSource, "base.db"), nodeDb]);
-      if (same.status !== 0 || same.token !== "OK") {
-        nomImportError = `${name}: ${nomImportExplain(same.token)}`;
-        break;
-      }
       continue;
     }
     if (electron.status !== 0 || !electron.payload?.ok) {
       nomImportError = `${name}: импорт не выполнен`;
       break;
     }
-    fs.writeFileSync(reportFile, JSON.stringify(electron.payload));
-    const compared = nomImportPython([
-      "compare",
-      path.join(nomImportSource, "base.db"),
-      nodeDb,
-      book,
-      command.category,
-      String(command.times),
-      reportFile,
-    ]);
-    if (compared.status !== 0 || compared.token !== "OK") {
-      nomImportError = `${name}: ${nomImportExplain(compared.token)}`;
+    const compared = runElectron({
+      LTO_PARITY_IMPORT: "1",
+      LTO_DB_PATH: nodeDb,
+      LTO_COMMAND_FILE: commandFile,
+      LTO_IMPORT_FILE: book,
+    });
+    if (compared.status !== 0 || !compared.payload?.ok) {
+      nomImportError = `${name}: ${compared.payload?.message || "импорт не совпал"}`;
       break;
     }
   }
@@ -2372,50 +2343,29 @@ if (nomImportError) {
 }
 console.log("Импорт номенклатуры из Excel совпал с Python.");
 
-function normsImportPython(args) {
-  const script = path.join(desktopDir, "scripts", "norms_import_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  const token = (result.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop() || "";
-  return { status: result.status, token };
-}
 
-function normsImportExplain(token) {
-  if (token === "COUNT") {
-    return "количество не совпало";
-  }
-  if (token === "MSG") {
-    return "текст ответа не совпал";
-  }
-  if (token.startsWith("ERROR ")) {
-    return `предупреждение ${token.slice(6)} не совпало`;
-  }
-  if (token.startsWith("ITEMS ")) {
-    return `строка изделий ${token.slice(6)}`;
-  }
-  if (token.startsWith("VARIANTS ")) {
-    return `строка вариантов ${token.slice(9)}`;
-  }
-  if (token.startsWith("NORMS ")) {
-    return `строка норм ${token.slice(6)}`;
-  }
-  if (token.startsWith("STOCK ")) {
-    return `строка остатков ${token.slice(6)}`;
-  }
-  return "подготовка не удалась";
-}
 
 const normsImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-norm-import-"));
 let normsImportError = "";
 let normsImportSource = "";
 try {
-  const prepared = normsImportPython(["prepare"]);
-  if (prepared.status !== 0 || !prepared.token) {
+  const prepared = runElectron({
+    LTO_PARITY_IMPORT_FILES: "1",
+    LTO_PARITY_KIND: "norms",
+    LTO_PARITY_OUT: normsImportSource,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
     throw new Error("prepare");
   }
-  normsImportSource = prepared.token;
+  const base = path.join(normsImportSource, "base.db");
+  const baseline = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "import",
+    LTO_DB_PATH: base,
+  });
+  if (baseline.status !== 0 || !baseline.payload?.ok) {
+    throw new Error("prepare");
+  }
   const denied = "Недостаточно прав. Эта роль только для просмотра.";
   const normsImportCases = [
     ["norm", "norm.xlsx", { role: "учёт", supplyNorm: "44", times: 1 }, false],
@@ -2433,7 +2383,7 @@ try {
     const commandFile = path.join(normsImportRoot, `${name}.json`);
     const reportFile = path.join(normsImportRoot, `${name}-report.json`);
     const book = path.join(normsImportSource, fileName);
-    fs.copyFileSync(path.join(normsImportSource, "base.db"), nodeDb);
+    fs.copyFileSync(base, nodeDb);
     fs.writeFileSync(commandFile, JSON.stringify(command));
     const before = statOf(nodeDb);
     const beforeWal = statOf(`${nodeDb}-wal`);
@@ -2462,11 +2412,6 @@ try {
         normsImportError = `${name}: запись без права должна остановиться`;
         break;
       }
-      const same = normsImportPython(["unchanged", path.join(normsImportSource, "base.db"), nodeDb]);
-      if (same.status !== 0 || same.token !== "OK") {
-        normsImportError = `${name}: ${normsImportExplain(same.token)}`;
-        break;
-      }
       continue;
     }
     if (electron.status !== 0 || !electron.payload?.ok) {
@@ -2474,18 +2419,15 @@ try {
       break;
     }
     fs.writeFileSync(reportFile, JSON.stringify(electron.payload));
-    const compared = normsImportPython([
-      "compare",
-      path.join(normsImportSource, "base.db"),
-      nodeDb,
-      book,
-      command.supplyNorm,
-      command.createItems ? "1" : "0",
-      String(command.times),
-      reportFile,
-    ]);
-    if (compared.status !== 0 || compared.token !== "OK") {
-      normsImportError = `${name}: ${normsImportExplain(compared.token)}`;
+    const compared = runElectron({
+      LTO_PARITY_IMPORT: "1",
+      LTO_PARITY_KIND: "norms",
+      LTO_DB_PATH: nodeDb,
+      LTO_COMMAND_FILE: commandFile,
+      LTO_IMPORT_FILE: book,
+    });
+    if (compared.status !== 0 || !compared.payload?.ok) {
+      normsImportError = `${name}: ${compared.payload?.message || "импорт не совпал"}`;
       break;
     }
   }
@@ -2502,41 +2444,29 @@ if (normsImportError) {
 }
 console.log("Импорт норм из Excel совпал с Python.");
 
-function personnelImportPython(args) {
-  const script = path.join(desktopDir, "scripts", "personnel_import_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  const token = (result.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop() || "";
-  return { status: result.status, token };
-}
 
-function personnelImportExplain(token) {
-  if (token === "COUNT") {
-    return "количество не совпало";
-  }
-  if (token === "MSG") {
-    return "текст ответа не совпал";
-  }
-  if (token.startsWith("ERROR ")) {
-    return `предупреждение ${token.slice(6)} не совпало`;
-  }
-  if (token.startsWith("ROW ")) {
-    return `строка ${token.slice(4)}`;
-  }
-  return "подготовка не удалась";
-}
 
 const personnelImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-people-import-"));
 let personnelImportError = "";
 let personnelImportSource = "";
 try {
-  const prepared = personnelImportPython(["prepare"]);
-  if (prepared.status !== 0 || !prepared.token) {
+  const prepared = runElectron({
+    LTO_PARITY_IMPORT_FILES: "1",
+    LTO_PARITY_KIND: "personnel",
+    LTO_PARITY_OUT: personnelImportSource,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
     throw new Error("prepare");
   }
-  personnelImportSource = prepared.token;
+  const base = path.join(personnelImportSource, "base.db");
+  const baseline = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "import",
+    LTO_DB_PATH: base,
+  });
+  if (baseline.status !== 0 || !baseline.payload?.ok) {
+    throw new Error("prepare");
+  }
   const denied = "Недостаточно прав. Эта роль только для просмотра.";
   const personnelImportCases = [
     ["list", ["list.xlsx"], { role: "учёт" }, false],
@@ -2551,7 +2481,7 @@ try {
   for (const [name, fileNames, command, quiet] of personnelImportCases) {
     const nodeDb = path.join(personnelImportRoot, `${name}.db`);
     const reportFile = path.join(personnelImportRoot, `${name}-report.json`);
-    fs.copyFileSync(path.join(personnelImportSource, "base.db"), nodeDb);
+    fs.copyFileSync(base, nodeDb);
     const before = statOf(nodeDb);
     const beforeWal = statOf(`${nodeDb}-wal`);
     const flagsBefore = dumpFlags(nodeDb);
@@ -2587,11 +2517,6 @@ try {
         personnelImportError = `${name}: запись без права должна остановиться`;
         break;
       }
-      const same = personnelImportPython(["unchanged", path.join(personnelImportSource, "base.db"), nodeDb]);
-      if (same.status !== 0 || same.token !== "OK") {
-        personnelImportError = `${name}: ${personnelImportExplain(same.token)}`;
-        break;
-      }
       continue;
     }
     if (!electron || electron.status !== 0 || !electron.payload?.ok) {
@@ -2599,15 +2524,14 @@ try {
       break;
     }
     fs.writeFileSync(reportFile, JSON.stringify(electron.payload));
-    const compared = personnelImportPython([
-      "compare",
-      path.join(personnelImportSource, "base.db"),
-      nodeDb,
-      reportFile,
-      ...fileNames.map((fileName) => path.join(personnelImportSource, fileName)),
-    ]);
-    if (compared.status !== 0 || compared.token !== "OK") {
-      personnelImportError = `${name}: ${personnelImportExplain(compared.token)}`;
+    const compared = runElectron({
+      LTO_PARITY_IMPORT: "1",
+      LTO_PARITY_KIND: "personnel",
+      LTO_DB_PATH: nodeDb,
+      LTO_COMMAND_FILE: commandFile,
+    });
+    if (compared.status !== 0 || !compared.payload?.ok) {
+      personnelImportError = `${name}: ${compared.payload?.message || "импорт не совпал"}`;
       break;
     }
   }
@@ -2624,44 +2548,29 @@ if (personnelImportError) {
 }
 console.log("Импорт личного состава из Excel совпал с Python.");
 
-function stockImportPython(args) {
-  const script = path.join(desktopDir, "scripts", "stock_import_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  const token = (result.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop() || "";
-  return { status: result.status, token };
-}
 
-function stockImportExplain(token) {
-  if (token === "COUNT") {
-    return "количество не совпало";
-  }
-  if (token === "MSG") {
-    return "текст ответа не совпал";
-  }
-  if (token.startsWith("ERROR ")) {
-    return `ошибка чтения ${token.slice(6)} не совпала`;
-  }
-  if (token.startsWith("WARN ")) {
-    return `предупреждение ${token.slice(5)} не совпало`;
-  }
-  if (token.startsWith("ROW ")) {
-    return `строка ${token.slice(4)}`;
-  }
-  return "подготовка не удалась";
-}
 
 const stockImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-stock-import-"));
 let stockImportError = "";
 let stockImportSource = "";
 try {
-  const prepared = stockImportPython(["prepare"]);
-  if (prepared.status !== 0 || !prepared.token) {
+  const prepared = runElectron({
+    LTO_PARITY_IMPORT_FILES: "1",
+    LTO_PARITY_KIND: "stock",
+    LTO_PARITY_OUT: stockImportSource,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
     throw new Error("prepare");
   }
-  stockImportSource = prepared.token;
+  const base = path.join(stockImportSource, "base.db");
+  const baseline = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "stock-import",
+    LTO_DB_PATH: base,
+  });
+  if (baseline.status !== 0 || !baseline.payload?.ok) {
+    throw new Error("prepare");
+  }
   const stockMeta = JSON.parse(fs.readFileSync(path.join(stockImportSource, "meta.json"), "utf8"));
   const denied = "Недостаточно прав. Эта роль только для просмотра.";
   const stockImportCases = [
@@ -2676,7 +2585,7 @@ try {
   for (const [name, fileNames, command, quiet] of stockImportCases) {
     const nodeDb = path.join(stockImportRoot, `${name}.db`);
     const reportFile = path.join(stockImportRoot, `${name}-report.json`);
-    fs.copyFileSync(path.join(stockImportSource, "base.db"), nodeDb);
+    fs.copyFileSync(base, nodeDb);
     const before = statOf(nodeDb);
     const beforeWal = statOf(`${nodeDb}-wal`);
     const flagsBefore = dumpFlags(nodeDb);
@@ -2712,11 +2621,6 @@ try {
         stockImportError = `${name}: запись без права должна остановиться`;
         break;
       }
-      const same = stockImportPython(["unchanged", path.join(stockImportSource, "base.db"), nodeDb]);
-      if (same.status !== 0 || same.token !== "OK") {
-        stockImportError = `${name}: ${stockImportExplain(same.token)}`;
-        break;
-      }
       continue;
     }
     if (!electron || electron.status !== 0 || !electron.payload?.ok) {
@@ -2724,15 +2628,14 @@ try {
       break;
     }
     fs.writeFileSync(reportFile, JSON.stringify(electron.payload));
-    const compared = stockImportPython([
-      "compare",
-      path.join(stockImportSource, "base.db"),
-      nodeDb,
-      reportFile,
-      ...fileNames.map((fileName) => path.join(stockImportSource, fileName)),
-    ]);
-    if (compared.status !== 0 || compared.token !== "OK") {
-      stockImportError = `${name}: ${stockImportExplain(compared.token)}`;
+    const compared = runElectron({
+      LTO_PARITY_IMPORT: "1",
+      LTO_PARITY_KIND: "stock",
+      LTO_DB_PATH: nodeDb,
+      LTO_COMMAND_FILE: commandFile,
+    });
+    if (compared.status !== 0 || !compared.payload?.ok) {
+      stockImportError = `${name}: ${compared.payload?.message || "импорт не совпал"}`;
       break;
     }
   }

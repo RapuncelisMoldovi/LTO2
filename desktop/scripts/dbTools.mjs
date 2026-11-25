@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,12 +18,35 @@ function tempFolder(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-/** Копия боевой базы во временном каталоге. Боевой файл не открывается. */
-export function createSchemaCopy(liveDatabase) {
+/**
+ * Пустая база со схемой. Схему создаёт сам модуль окна, поэтому Python
+ * не нужен.
+ */
+export function createSchemaCopy() {
   const folder = tempFolder("lto-electron-");
   const target = path.join(folder, "copy.db");
-  fs.copyFileSync(liveDatabase, target);
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", path.join(desktopDir, "scripts", "createSchema.ts"), target],
+    { cwd: desktopDir, encoding: "utf8" },
+  );
+  if (result.status !== 0) {
+    throw new Error(result.stderr || result.stdout || "Не удалось создать базу со схемой");
+  }
   return target;
+}
+
+/** Число проводок по документу: нужно для сверки съёмки экранов. */
+export function documentCount(dbPath, docName) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db
+      .prepare("SELECT COUNT(*) AS c FROM journal WHERE doc_name = ?")
+      .get(docName);
+    return Number(row?.c ?? 0);
+  } finally {
+    db.close();
+  }
 }
 
 /** База с заданной версией схемы: её окно должно отвергнуть. */

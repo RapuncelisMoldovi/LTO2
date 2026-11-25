@@ -4,10 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { documentCount as countDocuments } from "./dbTools.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoDir = path.resolve(desktopDir, "..");
-const pythonPath = path.join(repoDir, ".venv", "Scripts", "python.exe");
 const electronPath = path.join(desktopDir, "node_modules", "electron", "dist", "electron.exe");
 const mainPath = path.join(desktopDir, "out", "main", "index.js");
 const sections = [
@@ -82,10 +82,13 @@ function createDelayedBuild() {
 }
 
 function createFixture() {
-  const result = spawnSync(pythonPath, [path.join(desktopDir, "scripts", "seed_ux_fixture.py")], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "lto-ux-"));
+  const target = path.join(folder, "ux.db");
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", path.join(desktopDir, "scripts", "seedUxFixture.ts"), target],
+    { cwd: desktopDir, encoding: "utf8" },
+  );
   if (result.status !== 0) {
     throw new Error(result.stderr || result.stdout || "Не удалось создать UX-базу");
   }
@@ -216,17 +219,7 @@ async function chooseOption(trigger, option) {
 }
 
 function documentCount(dbPath, docName) {
-  const code = [
-    "import sqlite3, sys",
-    "conn = sqlite3.connect(sys.argv[1])",
-    "print(conn.execute('SELECT COUNT(*) FROM journal WHERE doc_name = ?', (sys.argv[2],)).fetchone()[0])",
-    "conn.close()",
-  ].join("\n");
-  const result = spawnSync(pythonPath, ["-c", code, dbPath, docName], { encoding: "utf8" });
-  if (result.status !== 0) {
-    throw new Error(result.stderr || "Не удалось посчитать документы");
-  }
-  return Number(result.stdout.trim());
+  return countDocuments(dbPath, docName);
 }
 
 async function openSection(title) {

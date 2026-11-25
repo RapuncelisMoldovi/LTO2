@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
+# Единый перенос строк: файлы хранятся с LF, рабочая копия - с родным.
 * text=auto

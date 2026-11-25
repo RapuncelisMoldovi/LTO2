@@ -32,7 +32,11 @@ export function journalPdfTitle(dateFrom: string, dateTo: string): string {
 function programDirectory(): string | null {
   let dir = __dirname;
   for (let depth = 0; depth < 8; depth += 1) {
-    if (fs.existsSync(path.join(dir, "main.py"))) {
+    // Каталог программы опознаётся по её собственным файлам.
+    if (
+      fs.existsSync(path.join(dir, "package.json")) &&
+      fs.existsSync(path.join(dir, "electron.vite.config.ts"))
+    ) {
       return dir;
     }
     const parent = path.dirname(dir);

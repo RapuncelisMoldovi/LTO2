@@ -1,14 +1,3 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-*.egg-info/
-dist/
-build/
-.venv/
-venv/
-
 # База данных, служебные файлы SQLite и бэкапы
 warehouse.db
 warehouse.db-shm
@@ -18,12 +7,6 @@ warehouse.db-journal
 *.db-wal
 *.db-journal
 backups/
-
-# Конфигурация и секреты бота накладных
-bot_config.json
-
-# Сканы накладных (в базе хранится только путь)
-scans/
 
 # Логи
 logs/
@@ -36,7 +19,6 @@ debug-*.log
 *.xlsx
 
 # Нормы снабжения по умолчанию - часть приложения
-!default_data/*.xlsx
 !desktop/default_data/*.xlsx
 
 # IDE
@@ -44,7 +26,7 @@ debug-*.log
 .idea/
 .cursor/
 
-# Node и сборка нового окна Electron
+# Node и сборка окна
 node_modules/
 desktop/out/
 *.tsbuildinfo
