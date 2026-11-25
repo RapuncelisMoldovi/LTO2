@@ -1,28 +1,33 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { loginKey } from "./loginKey";
 
-const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const pythonPath = path.join(repoDir, ".venv", "Scripts", "python.exe");
+/**
+ * Эталон - результат Python str.strip().casefold() из database.py.
+ * Значения зафиксированы, чтобы тест не зависел от Python в среде.
+ */
+const cases: Array<[string, string]> = [
+  [" ИВАНОВ ", "иванов"],
+  ["VIEW", "view"],
+  ["Кладовщик", "кладовщик"],
+  ["Ёлкин", "ёлкин"],
+  ["  ШТУРМАН  ", "штурман"],
+  ["", ""],
+];
 
 test("ключ входа совпадает с casefold Python", () => {
-  const result = spawnSync(
-    pythonPath,
-    [
-      "-c",
-      "samples = [' ИВАНОВ ', 'VIEW', 'Кладовщик']\n"
-        + "for sample in samples:\n"
-        + "    print(sample.strip().casefold())",
-    ],
-    { cwd: repoDir, encoding: "utf8" },
-  );
-  assert.equal(result.status, 0, result.stderr);
-  const expected = result.stdout.trim().split(/\r?\n/);
-  assert.deepEqual(
-    [" ИВАНОВ ", "VIEW", "Кладовщик"].map((sample) => loginKey(sample)),
-    expected,
-  );
+  for (const [sample, expected] of cases) {
+    assert.equal(loginKey(sample), expected, `вход «${sample}»`);
+  }
+});
+
+test("ключ входа обрезает края и не зависит от регистра", () => {
+  assert.equal(loginKey("  ИВАНОВ  "), loginKey("иванов"));
+  assert.equal(loginKey("  Иванов  "), loginKey("ИВАНОВ"));
+});
+
+test("пустой и отсутствующий вход дают пустой ключ", () => {
+  assert.equal(loginKey(""), "");
+  assert.equal(loginKey(null), "");
+  assert.equal(loginKey(undefined), "");
 });

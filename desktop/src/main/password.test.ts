@@ -1,30 +1,28 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { hashPassword, passwordMatches } from "./password";
 
-const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const pythonPath = path.join(repoDir, ".venv", "Scripts", "python.exe");
+/**
+ * Эталон - результат Python hashlib.pbkdf2_hmac("sha256", ..., 200000)
+ * из database.py. Значение зафиксировано, чтобы тест не зависел от
+ * Python в среде.
+ */
 const saltHex = "00112233445566778899aabbccddeeff";
+const expectedHex = "e81cf043e0228ca2a2382685862797e8926259a7a898b567f561755268211afe";
 
 test("PBKDF2 совпадает с hashlib Python", () => {
-  const result = spawnSync(
-    pythonPath,
-    [
-      "-c",
-      "import hashlib\n"
-        + `salt = bytes.fromhex('${saltHex}')\n`
-        + "print(hashlib.pbkdf2_hmac('sha256', 'parol-1234'.encode('utf-8'), salt, 200000).hex())",
-    ],
-    { cwd: repoDir, encoding: "utf8" },
-  );
-  assert.equal(result.status, 0, result.stderr);
-  const expected = result.stdout.trim();
   const actual = hashPassword("parol-1234", Buffer.from(saltHex, "hex"));
-  assert.equal(actual, expected);
-  assert.equal(passwordMatches("parol-1234", saltHex, expected), true);
-  assert.equal(passwordMatches("wrong-pass", saltHex, expected), false);
-  assert.equal(passwordMatches("parol-1234", "zz", expected), false);
+  assert.equal(actual, expectedHex);
+});
+
+test("пароль сверяется со своим хэшем и не с чужим", () => {
+  assert.equal(passwordMatches("parol-1234", saltHex, expectedHex), true);
+  assert.equal(passwordMatches("wrong-pass", saltHex, expectedHex), false);
+});
+
+test("битая соль и битый хэш не проходят сверку", () => {
+  assert.equal(passwordMatches("parol-1234", "zz", expectedHex), false);
+  assert.equal(passwordMatches("parol-1234", "", expectedHex), false);
+  assert.equal(passwordMatches("parol-1234", saltHex, "не hex"), false);
+  assert.equal(passwordMatches("parol-1234", saltHex, expectedHex.slice(0, 16)), false);
 });

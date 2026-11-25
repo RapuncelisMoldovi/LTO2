@@ -16,6 +16,7 @@ import { journalLineVisible } from "../../shared/journal";
 import type { JournalOperation, ReverseTargetInput, UnitOption } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
+import { reverseOperationText } from "./confirm-text";
 import { Choice, ConfirmDialog, Field, Notice } from "./fields";
 
 const journalColumn = createColumnHelper<DataTableFeatures, JournalLine>();
@@ -84,13 +85,6 @@ function targetOf(line: JournalLine): ReverseTargetInput {
   return line.postingId
     ? { postingId: line.postingId, journalId: null }
     : { postingId: null, journalId: line.legacyId };
-}
-
-function confirmText(operation: JournalOperation): string {
-  const label = operation.opType === "IN" ? "ПРИХОД" : "ВЫДАЧА";
-  const doc = operation.docName.trim() || "—";
-  const order = operation.workOrderNo.trim() ? `, наряд «${operation.workOrderNo.trim()}»` : "";
-  return `Отменить операцию ${label} (документ «${doc}»${order}, ${operation.units} ед., ${operation.positions} поз.)?\n\nВсе позиции будут возвращены на склад (или списаны, если это был приход). Действие необратимо.`;
 }
 
 export function JournalPage({ canWrite }: { canWrite: boolean }) {
@@ -345,7 +339,7 @@ export function JournalPage({ canWrite }: { canWrite: boolean }) {
       <ConfirmDialog
         open={confirming}
         title="Отмена операции"
-        description={operation ? confirmText(operation) : ""}
+        description={operation ? reverseOperationText(operation) : ""}
         confirmLabel="Отменить операцию"
         pendingLabel="Отменяю..."
         cancelLabel="Оставить операцию"

@@ -9,9 +9,21 @@ build/
 .venv/
 venv/
 
-# База данных и бэкапы
+# База данных, служебные файлы SQLite и бэкапы
 warehouse.db
+warehouse.db-shm
+warehouse.db-wal
+warehouse.db-journal
+*.db-shm
+*.db-wal
+*.db-journal
 backups/
+
+# Конфигурация и секреты бота накладных
+bot_config.json
+
+# Сканы накладных (в базе хранится только путь)
+scans/
 
 # Логи
 logs/
@@ -23,10 +35,16 @@ debug-*.log
 *.pdf
 *.xlsx
 
-# Нормы снабжения по умолчанию — часть приложения
+# Нормы снабжения по умолчанию - часть приложения
 !default_data/*.xlsx
+!desktop/default_data/*.xlsx
 
 # IDE
 .vscode/
 .idea/
 .cursor/
+
+# Node и сборка нового окна Electron
+node_modules/
+desktop/out/
+*.tsbuildinfo

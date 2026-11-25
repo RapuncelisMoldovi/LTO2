@@ -23,6 +23,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { CardRow, HoldingRow, PersonInput, PersonListRow, UnitOption, VariantHit } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
+import { personArchiveText } from "./confirm-text";
 import { Choice, ConfirmDialog, Field, Notice } from "./fields";
 
 const EMPTY: PersonInput = {
@@ -641,11 +642,7 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
       <ConfirmDialog
         open={confirmArchive}
         title="Архив личного состава"
-        description={
-          selected
-            ? `Убрать «${fio(selected)}» из списка? Карточка выдачи сохранится. Если на руках есть имущество, архив не выполнится.`
-            : "Выберите человека."
-        }
+        description={selected ? personArchiveText(fio(selected)) : "Выберите человека."}
         confirmLabel="Убрать в архив"
         pendingLabel="Убираю..."
         cancelLabel="Оставить"

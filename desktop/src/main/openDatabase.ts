@@ -7,6 +7,8 @@ import {
   assertDatabasePathAllowed,
 } from "./databasePath";
 import { pyLower } from "./pyLower";
+import { loginKey } from "./loginKey";
+import { applySchema } from "./schema";
 
 export type FlagRow = { name: string; value: number };
 
@@ -23,7 +25,10 @@ export function openReadOnlyDatabase(
   return openDatabase(candidate, livePaths, true);
 }
 
-/** Запись после запрета боевого пути. journal_mode не меняется, _init_flags не пишется. Внешние ключи включены. */
+/**
+ * Открывает базу для записи. Если файла нет, он создаётся вместе со
+ * схемой: окно самостоятельно поднимает новую базу.
+ */
 export function openWritableDatabase(
   candidate: string,
   livePaths: readonly string[],
@@ -37,13 +42,14 @@ function openDatabase(
   readonly: boolean,
 ): { db: Database.Database; snapshot: DatabaseSnapshot } {
   const filePath = assertDatabasePathAllowed(candidate, livePaths);
-  if (!fs.existsSync(filePath)) {
+  const exists = fs.existsSync(filePath);
+  if (!exists && readonly) {
     throw new DatabaseGateError("Файл базы не найден.");
   }
 
   const db = new Database(filePath, {
     readonly,
-    fileMustExist: true,
+    fileMustExist: readonly,
     timeout: BUSY_TIMEOUT_MS,
   });
   try {
@@ -51,6 +57,7 @@ function openDatabase(
     db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
     if (!readonly) {
       db.pragma("foreign_keys = ON");
+      applySchema(db, loginKey);
     }
     const snapshot = readSnapshot(db);
     if (snapshot.schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
@@ -66,7 +73,7 @@ function openDatabase(
     }
     const text = error instanceof Error ? error.message : String(error);
     if (text.includes("no such table")) {
-      throw new DatabaseGateError("В базе нет схемы ЛТО. Миграцию выполняет прежняя программа.");
+      throw new DatabaseGateError("В базе нет схемы ЛТО. Обновите программу.");
     }
     throw new DatabaseGateError("Не удалось прочитать базу.");
   }

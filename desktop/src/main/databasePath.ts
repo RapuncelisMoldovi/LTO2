@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Схема, которую окно открывает. Миграцию старого файла выполняет прежняя программа. */
-export const SUPPORTED_SCHEMA_VERSION = 7;
+/** Схема, которую открывает окно. Окно само создаёт базу и приводит старую к текущей схеме. */
+export const SUPPORTED_SCHEMA_VERSION = 8;
 
 export const BUSY_TIMEOUT_MS = 10_000;
 
@@ -31,11 +31,15 @@ export function isLiveDatabasePath(candidate: string, livePaths: readonly string
   return livePaths.some((live) => pathIdentity(live) === candidateId);
 }
 
+/**
+ * База лежит рядом с каталогом программы. Каталог опознаётся по
+ * package.json в корне desktop, чтобы путь не зависел от Python-файлов.
+ */
 function databaseBesideProgram(start: string): string | null {
   let dir = path.resolve(start);
   for (let step = 0; step < 6; step += 1) {
-    if (fs.existsSync(path.join(dir, "main.py"))) {
-      return path.join(dir, "warehouse.db");
+    if (fs.existsSync(path.join(dir, "package.json")) && fs.existsSync(path.join(dir, "electron.vite.config.ts"))) {
+      return path.resolve(dir, "..", "warehouse.db");
     }
     const parent = path.dirname(dir);
     if (parent === dir) {

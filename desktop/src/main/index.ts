@@ -18,6 +18,7 @@ import {
   type DirectoryCommand,
 } from "./directory";
 import { DatabaseGateError, liveDatabaseCandidates } from "./databasePath";
+import { defaultDataDirs, loadDefaultNorms } from "./defaultNorms";
 import { logLto } from "./log";
 import { openReadOnlyDatabase, openWritableDatabase } from "./openDatabase";
 import type { DatabaseSnapshot } from "./openDatabase";
@@ -2113,7 +2114,7 @@ if (process.env.LTO_HOLD_FILE) {
   if (!gotLock) {
     app.exit(2);
   } else {
-    void app.whenReady().then(() => {
+    void app.whenReady().then(async () => {
       const dbPath = windowDatabasePath();
       gate = readGate(dbPath);
       if (gate.ok) {
@@ -2123,6 +2124,20 @@ if (process.env.LTO_HOLD_FILE) {
           gate = {
             ok: false,
             message: error instanceof DatabaseGateError ? error.message : "Не удалось прочитать базу.",
+          };
+        }
+      } else {
+        // Базы ещё нет или нужна миграция: открываем для записи, применяем
+        // схему и загружаем встроенные нормы. readGate остаётся read-only.
+        try {
+          const opened = openWritableDatabase(dbPath, livePaths());
+          database = opened.db;
+          await loadDefaultNorms(database, defaultDataDirs([app.getAppPath(), __dirname]));
+          gate = readGate(dbPath);
+        } catch (error) {
+          gate = {
+            ok: false,
+            message: error instanceof DatabaseGateError ? error.message : "Не удалось создать базу.",
           };
         }
       }

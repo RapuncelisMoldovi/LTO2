@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { NormChoice, NormRow, UnitOption, UserAccount } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
+import { normRemovalText, unitRemovalText } from "./confirm-text";
 import { Choice, ConfirmDialog, Field, Notice } from "./fields";
 
 const normColumn = createColumnHelper<DataTableFeatures, NormRow>();
@@ -145,7 +146,7 @@ export function UnitsPage({ canWrite }: { canWrite: boolean }) {
       <ConfirmDialog
         open={confirming}
         title={`Удаление подразделения «${current?.name ?? ""}»`}
-        description="Подразделение будет удалено безвозвратно. Если по нему есть проводки, удаление будет отклонено учётом."
+        description={current ? unitRemovalText(current.name) : "Выберите подразделение."}
         confirmLabel="Удалить подразделение"
         pendingLabel="Удаляю..."
         cancelLabel="Оставить подразделение"
@@ -380,7 +381,7 @@ export function NormsPage({ canWrite }: { canWrite: boolean }) {
       <ConfirmDialog
         open={confirming}
         title="Удаление нормы"
-        description="Норма будет удалена безвозвратно. Изделие останется в номенклатуре, но перестанет выдаваться по этой норме."
+        description={normRemovalText()}
         confirmLabel="Удалить норму"
         pendingLabel="Удаляю..."
         cancelLabel="Оставить норму"

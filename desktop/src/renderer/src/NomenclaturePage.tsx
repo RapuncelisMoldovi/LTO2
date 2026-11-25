@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 import type { ItemInput, NomenclatureItem } from "../../shared/ipc";
+import { itemArchiveText, variantArchiveText } from "./confirm-text";
 import { Choice, ConfirmDialog, Field, Notice } from "./fields";
 
 const FLIGHT = "лётное снаряжение";
@@ -289,14 +290,14 @@ export function NomenclaturePage({ canWrite }: { canWrite: boolean }) {
                       kind: "item",
                       id: selectedItem.id,
                       title: "Архив изделия",
-                      text: `Убрать изделие «${selectedItem.name}»? Журнал и карточки при наличии истории сохранятся.`,
+                      text: itemArchiveText(selectedItem.name),
                     });
                   } else if (selectedVariant) {
                     setPendingDelete({
                       kind: "variant",
                       id: selectedVariant.variant.id,
                       title: "Архив размера",
-                      text: `Убрать размер «${selectedVariant.variant.sizeName}»? Журнал сохранится.`,
+                      text: variantArchiveText(selectedVariant.variant.sizeName),
                     });
                   }
                 }}

@@ -14,6 +14,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { PersonListRow, SerialHit, UnitOption, VariantHit, WorkOrderRow } from "../../shared/ipc";
+import { basketClearingText } from "./confirm-text";
 import { Choice, ConfirmDialog, Field, Notice } from "./fields";
 
 type BasketLine = {
@@ -493,11 +494,7 @@ export function ConductPage({ canWrite }: { canWrite: boolean }) {
       <ConfirmDialog
         open={clearing}
         title="Очистить корзину"
-        description={
-          basket.length === 0
-            ? "В корзине нет позиций."
-            : `В корзине ${basket.length} поз. Будут удалены все позиции корзины. Проведения не будет.`
-        }
+        description={basketClearingText(basket.length)}
         confirmLabel="Очистить корзину"
         cancelLabel="Не очищать"
         destructive

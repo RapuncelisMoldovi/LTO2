@@ -24,14 +24,17 @@ test("копия во временном каталоге разрешена", (
   assert.equal(assertDatabasePathAllowed(copy, [live]), copy);
 });
 
-test("окно читает только схему 7", () => {
-  assert.equal(SUPPORTED_SCHEMA_VERSION, 7);
+test("окно читает текущую схему", () => {
+  assert.equal(SUPPORTED_SCHEMA_VERSION, 8);
 });
 
-test("боевой файл ищется рядом с main.py, а не рядом со сборкой", () => {
+test("боевой файл ищется рядом с каталогом desktop, а не рядом со сборкой", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lto-path-"));
-  fs.writeFileSync(path.join(root, "main.py"), "");
-  const moduleDir = path.join(root, "desktop", "out", "main");
+  const desktopDir = path.join(root, "desktop");
+  fs.mkdirSync(desktopDir, { recursive: true });
+  fs.writeFileSync(path.join(desktopDir, "package.json"), "{}");
+  fs.writeFileSync(path.join(desktopDir, "electron.vite.config.ts"), "");
+  const moduleDir = path.join(desktopDir, "out", "main");
   fs.mkdirSync(moduleDir, { recursive: true });
   const candidates = liveDatabaseCandidates({
     appPath: moduleDir,
