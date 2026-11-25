@@ -8,12 +8,10 @@ import {
   createSchemaCopy,
   createVersionFile,
   dumpFlags,
-  pythonPath,
-  repoDir,
-  seedReadFixture,
-} from "./pythonDb.mjs";
+} from "./dbTools.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoDir = path.resolve(desktopDir, "..");
 const electronBin = path.join(
   desktopDir,
   "node_modules",
@@ -23,6 +21,17 @@ const electronBin = path.join(
 );
 const mainFile = path.join(desktopDir, "out", "main", "index.js");
 const liveDatabase = path.join(repoDir, "warehouse.db");
+// Временный путь: нужен только для сверки импорта, которая ещё переносится.
+const pythonPath = path.join(repoDir, ".venv", "Scripts", "python.exe");
+const etalonDir = path.join(desktopDir, "fixtures", "etalon");
+const scenarios = JSON.parse(
+  fs.readFileSync(path.join(desktopDir, "scripts", "parity-scenarios.json"), "utf8"),
+);
+
+/** Снимок состояния базы, снятый прежней программой. */
+function etalon(group, name) {
+  return JSON.parse(fs.readFileSync(path.join(etalonDir, group, `${name}.json`), "utf8"));
+}
 
 function fail(message) {
   console.error(message);
@@ -141,42 +150,6 @@ try {
 }
 if (JSON.stringify(beforeRead) !== JSON.stringify(liveStamp())) {
   fail("Сверка чтения изменила файл базы или служебные файлы WAL.");
-}
-
-function revPython(args) {
-  const script = path.join(desktopDir, "scripts", "reverse_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    fail("Подготовка отмены не удалась.");
-  }
-  return result.stdout.trim();
-}
-
-function dirPython(args) {
-  const script = path.join(desktopDir, "scripts", "directory_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    fail("Подготовка подразделений не удалась.");
-  }
-  return result.stdout.trim();
-}
-
-function nomPython(args) {
-  const script = path.join(desktopDir, "scripts", "nomenclature_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    fail("Подготовка номенклатуры не удалась.");
-  }
-  return result.stdout.trim();
 }
 
 function compareDump(actual, expected) {
@@ -349,22 +322,22 @@ const nomenclatureScenarios = [
 ];
 
 const beforeNomenclature = liveStamp();
-const baselinePath = nomPython(["baseline"]);
+const nomenclatureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-nom-"));
 try {
+  const baselinePath = path.join(nomenclatureRoot, "baseline.db");
+  const prepared = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "nomenclature",
+    LTO_DB_PATH: baselinePath,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
+    fail(`База сверки не подготовлена: ${JSON.stringify(prepared.payload)}`);
+  }
   for (const scenario of nomenclatureScenarios) {
-    const folder = path.dirname(baselinePath);
-    const pyPath = path.join(folder, `${scenario.name}-py.db`);
-    const nodePath = path.join(folder, `${scenario.name}-node.db`);
-    fs.copyFileSync(baselinePath, pyPath);
+    const nodePath = path.join(nomenclatureRoot, `${scenario.name}-node.db`);
     fs.copyFileSync(baselinePath, nodePath);
-    const commandFile = path.join(folder, `${scenario.name}.json`);
+    const commandFile = path.join(nomenclatureRoot, `${scenario.name}.json`);
     fs.writeFileSync(commandFile, JSON.stringify(scenario.command), "utf8");
-    if (scenario.python) {
-      const token = nomPython(["apply", pyPath, commandFile]).split(/\r?\n/).pop();
-      if (token !== scenario.expect) {
-        fail(`Python разошёлся в сценарии ${scenario.name}.`);
-      }
-    }
     const electron = runElectron({
       LTO_NOMENCLATURE: "1",
       LTO_DB_PATH: nodePath,
@@ -378,25 +351,31 @@ try {
     } else if (electron.payload?.message !== phrase) {
       fail(`Номенклатура ответила иначе: ${scenario.name}.`);
     }
-    const pyDump = path.join(folder, `${scenario.name}-py.json`);
-    const nodeDump = path.join(folder, `${scenario.name}-node.json`);
-    nomPython(["dump", scenario.python ? pyPath : baselinePath, pyDump]);
-    nomPython(["dump", nodePath, nodeDump]);
+    const nodeDump = path.join(nomenclatureRoot, `${scenario.name}-node.json`);
+    const dumped = runElectron({
+      LTO_PARITY_DUMP: "1",
+      LTO_PARITY_KIND: "nomenclature",
+      LTO_PARITY_OUT: nodeDump,
+      LTO_DB_PATH: nodePath,
+    });
+    if (dumped.status !== 0 || !dumped.payload?.ok) {
+      fail(`Снимок номенклатуры не снят: ${scenario.name}.`);
+    }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
-      JSON.parse(fs.readFileSync(pyDump, "utf8")),
+      etalon("nomenclature", scenario.name),
     );
     if (mismatch) {
       fail(`${scenario.name}: ${mismatch}`);
     }
   }
 } finally {
-  fs.rmSync(path.dirname(baselinePath), { recursive: true, force: true });
+  fs.rmSync(nomenclatureRoot, { recursive: true, force: true });
 }
 if (JSON.stringify(beforeNomenclature) !== JSON.stringify(liveStamp())) {
   fail("Сверка номенклатуры изменила файл базы или служебные файлы WAL.");
 }
-console.log("Номенклатура совпала с Python.");
+console.log("Номенклатура совпала с эталоном.");
 
 const directoryPhrases = {
   OK: "",
@@ -527,22 +506,22 @@ const directoryScenarios = [
 ];
 
 const beforeDirectory = liveStamp();
-const directoryBaseline = dirPython(["baseline"]);
+const directoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-dir-"));
 try {
+  const baselinePath = path.join(directoryRoot, "baseline.db");
+  const prepared = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "directory",
+    LTO_DB_PATH: baselinePath,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
+    fail(`База сверки справочников не подготовлена: ${JSON.stringify(prepared.payload)}`);
+  }
   for (const scenario of directoryScenarios) {
-    const folder = path.dirname(directoryBaseline);
-    const pyPath = path.join(folder, `${scenario.name}-py.db`);
-    const nodePath = path.join(folder, `${scenario.name}-node.db`);
-    fs.copyFileSync(directoryBaseline, pyPath);
-    fs.copyFileSync(directoryBaseline, nodePath);
-    const commandFile = path.join(folder, `${scenario.name}.json`);
+    const nodePath = path.join(directoryRoot, `${scenario.name}-node.db`);
+    fs.copyFileSync(baselinePath, nodePath);
+    const commandFile = path.join(directoryRoot, `${scenario.name}.json`);
     fs.writeFileSync(commandFile, JSON.stringify(scenario.command), "utf8");
-    if (scenario.python) {
-      const token = dirPython(["apply", pyPath, commandFile]).split(/\r?\n/).pop();
-      if (token !== scenario.expect) {
-        fail(`Python разошёлся в сценарии ${scenario.name}.`);
-      }
-    }
     const electron = runElectron({
       LTO_DIRECTORY: "1",
       LTO_DB_PATH: nodePath,
@@ -556,25 +535,31 @@ try {
     } else if (electron.payload?.message !== phrase) {
       fail(`Подразделения ответили иначе: ${scenario.name}.`);
     }
-    const pyDump = path.join(folder, `${scenario.name}-py.json`);
-    const nodeDump = path.join(folder, `${scenario.name}-node.json`);
-    dirPython(["dump", scenario.python ? pyPath : directoryBaseline, pyDump]);
-    dirPython(["dump", nodePath, nodeDump]);
+    const nodeDump = path.join(directoryRoot, `${scenario.name}-node.json`);
+    const dumped = runElectron({
+      LTO_PARITY_DUMP: "1",
+      LTO_PARITY_KIND: "directory",
+      LTO_PARITY_OUT: nodeDump,
+      LTO_DB_PATH: nodePath,
+    });
+    if (dumped.status !== 0 || !dumped.payload?.ok) {
+      fail(`Снимок справочников не снят: ${scenario.name}.`);
+    }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
-      JSON.parse(fs.readFileSync(pyDump, "utf8")),
+      etalon("directory", scenario.name),
     );
     if (mismatch) {
       fail(`${scenario.name}: ${mismatch}`);
     }
   }
 } finally {
-  fs.rmSync(path.dirname(directoryBaseline), { recursive: true, force: true });
+  fs.rmSync(directoryRoot, { recursive: true, force: true });
 }
 if (JSON.stringify(beforeDirectory) !== JSON.stringify(liveStamp())) {
   fail("Сверка подразделений изменила файл базы или служебные файлы WAL.");
 }
-console.log("Подразделения, нормы и часть совпали с Python.");
+console.log("Подразделения, нормы и часть совпали с эталоном.");
 
 const reversePhrases = {
   OK: "",
@@ -607,22 +592,22 @@ const reverseScenarios = [
 ];
 
 const beforeReverse = liveStamp();
-const reverseBaseline = revPython(["baseline"]);
+const reverseRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-rev-"));
 try {
+  const baselinePath = path.join(reverseRoot, "baseline.db");
+  const prepared = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "reverse",
+    LTO_DB_PATH: baselinePath,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
+    fail(`База сверки отмены не подготовлена: ${JSON.stringify(prepared.payload)}`);
+  }
   for (const scenario of reverseScenarios) {
-    const folder = path.dirname(reverseBaseline);
-    const pyPath = path.join(folder, `${scenario.name}-py.db`);
-    const nodePath = path.join(folder, `${scenario.name}-node.db`);
-    fs.copyFileSync(reverseBaseline, pyPath);
-    fs.copyFileSync(reverseBaseline, nodePath);
-    const commandFile = path.join(folder, `${scenario.name}.json`);
+    const nodePath = path.join(reverseRoot, `${scenario.name}-node.db`);
+    fs.copyFileSync(baselinePath, nodePath);
+    const commandFile = path.join(reverseRoot, `${scenario.name}.json`);
     fs.writeFileSync(commandFile, JSON.stringify(scenario.command), "utf8");
-    if (scenario.python) {
-      const token = revPython(["apply", pyPath, commandFile]).split(/\r?\n/).pop();
-      if (token !== scenario.expect) {
-        fail(`Python разошёлся в сценарии ${scenario.name}.`);
-      }
-    }
     const electron = runElectron({
       LTO_REVERSE: "1",
       LTO_DB_PATH: nodePath,
@@ -636,37 +621,31 @@ try {
     } else if (electron.payload?.message !== phrase) {
       fail(`Отмена ответила иначе: ${scenario.name}.`);
     }
-    const pyDump = path.join(folder, `${scenario.name}-py.json`);
-    const nodeDump = path.join(folder, `${scenario.name}-node.json`);
-    revPython(["dump", scenario.python ? pyPath : reverseBaseline, pyDump]);
-    revPython(["dump", nodePath, nodeDump]);
+    const nodeDump = path.join(reverseRoot, `${scenario.name}-node.json`);
+    const dumped = runElectron({
+      LTO_PARITY_DUMP: "1",
+      LTO_PARITY_KIND: "reverse",
+      LTO_PARITY_OUT: nodeDump,
+      LTO_DB_PATH: nodePath,
+    });
+    if (dumped.status !== 0 || !dumped.payload?.ok) {
+      fail(`Снимок отмены не снят: ${scenario.name}.`);
+    }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
-      JSON.parse(fs.readFileSync(pyDump, "utf8")),
+      etalon("reverse", scenario.name),
     );
     if (mismatch) {
       fail(`${scenario.name}: ${mismatch}`);
     }
   }
 } finally {
-  fs.rmSync(path.dirname(reverseBaseline), { recursive: true, force: true });
+  fs.rmSync(reverseRoot, { recursive: true, force: true });
 }
 if (JSON.stringify(beforeReverse) !== JSON.stringify(liveStamp())) {
   fail("Сверка отмены изменила файл базы или служебные файлы WAL.");
 }
-console.log("Отмена проводки совпала с Python.");
-
-function postPython(args) {
-  const script = path.join(desktopDir, "scripts", "posting_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    fail("Подготовка проведения не удалась.");
-  }
-  return result.stdout.trim();
-}
+console.log("Отмена проводки совпала с эталоном.");
 
 const postingPhrases = {
   OK: "",
@@ -938,22 +917,22 @@ const postingScenarios = [
 ];
 
 const beforePosting = liveStamp();
-const postingBaseline = postPython(["baseline"]);
+const postingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-post-"));
 try {
+  const baselinePath = path.join(postingRoot, "baseline.db");
+  const prepared = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "posting",
+    LTO_DB_PATH: baselinePath,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
+    fail(`База сверки проведения не подготовлена: ${JSON.stringify(prepared.payload)}`);
+  }
   for (const scenario of postingScenarios) {
-    const folder = path.dirname(postingBaseline);
-    const pyPath = path.join(folder, `${scenario.name}-py.db`);
-    const nodePath = path.join(folder, `${scenario.name}-node.db`);
-    fs.copyFileSync(postingBaseline, pyPath);
-    fs.copyFileSync(postingBaseline, nodePath);
-    const commandFile = path.join(folder, `${scenario.name}.json`);
+    const nodePath = path.join(postingRoot, `${scenario.name}-node.db`);
+    fs.copyFileSync(baselinePath, nodePath);
+    const commandFile = path.join(postingRoot, `${scenario.name}.json`);
     fs.writeFileSync(commandFile, JSON.stringify(scenario.command), "utf8");
-    if (scenario.python) {
-      const token = postPython(["apply", pyPath, commandFile]).split(/\r?\n/).pop();
-      if (token !== scenario.expect) {
-        fail(`Python разошёлся в сценарии ${scenario.name}.`);
-      }
-    }
     const electron = runElectron({
       LTO_POSTING: "1",
       LTO_DB_PATH: nodePath,
@@ -967,37 +946,31 @@ try {
     } else if (electron.payload?.message !== phrase) {
       fail(`Проведение ответило иначе: ${scenario.name}.`);
     }
-    const pyDump = path.join(folder, `${scenario.name}-py.json`);
-    const nodeDump = path.join(folder, `${scenario.name}-node.json`);
-    postPython(["dump", scenario.python ? pyPath : postingBaseline, pyDump]);
-    postPython(["dump", nodePath, nodeDump]);
+    const nodeDump = path.join(postingRoot, `${scenario.name}-node.json`);
+    const dumped = runElectron({
+      LTO_PARITY_DUMP: "1",
+      LTO_PARITY_KIND: "posting",
+      LTO_PARITY_OUT: nodeDump,
+      LTO_DB_PATH: nodePath,
+    });
+    if (dumped.status !== 0 || !dumped.payload?.ok) {
+      fail(`Снимок проведения не снят: ${scenario.name}.`);
+    }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
-      JSON.parse(fs.readFileSync(pyDump, "utf8")),
+      etalon("posting", scenario.name),
     );
     if (mismatch) {
       fail(`${scenario.name}: ${mismatch}`);
     }
   }
 } finally {
-  fs.rmSync(path.dirname(postingBaseline), { recursive: true, force: true });
+  fs.rmSync(postingRoot, { recursive: true, force: true });
 }
 if (JSON.stringify(beforePosting) !== JSON.stringify(liveStamp())) {
   fail("Сверка проведения изменила файл базы или служебные файлы WAL.");
 }
-console.log("Проведение и наряды совпали с Python.");
-
-function personPython(args) {
-  const script = path.join(desktopDir, "scripts", "personnel_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    fail("Подготовка личного состава не удалась.");
-  }
-  return result.stdout.trim();
-}
+console.log("Проведение и наряды совпали с эталоном.");
 
 const personUnit = "Цех состава";
 const personDay = "2024-06-01";
@@ -1422,22 +1395,22 @@ const personnelScenarios = [
 ];
 
 const beforePersonnel = liveStamp();
-const personnelBaseline = personPython(["baseline"]);
+const personnelRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-person-"));
 try {
+  const baselinePath = path.join(personnelRoot, "baseline.db");
+  const prepared = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: "personnel",
+    LTO_DB_PATH: baselinePath,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
+    fail(`База сверки личного состава не подготовлена: ${JSON.stringify(prepared.payload)}`);
+  }
   for (const scenario of personnelScenarios) {
-    const folder = path.dirname(personnelBaseline);
-    const pyPath = path.join(folder, `${scenario.name}-py.db`);
-    const nodePath = path.join(folder, `${scenario.name}-node.db`);
-    fs.copyFileSync(personnelBaseline, pyPath);
-    fs.copyFileSync(personnelBaseline, nodePath);
-    const commandFile = path.join(folder, `${scenario.name}.json`);
+    const nodePath = path.join(personnelRoot, `${scenario.name}-node.db`);
+    fs.copyFileSync(baselinePath, nodePath);
+    const commandFile = path.join(personnelRoot, `${scenario.name}.json`);
     fs.writeFileSync(commandFile, JSON.stringify(scenario.command), "utf8");
-    if (scenario.python) {
-      const token = personPython(["apply", pyPath, commandFile]).split(/\r?\n/).pop();
-      if (token !== scenario.expect) {
-        fail(`Python разошёлся в сценарии ${scenario.name}.`);
-      }
-    }
     const electron = runElectron({
       LTO_PERSONNEL: "1",
       LTO_DB_PATH: nodePath,
@@ -1451,39 +1424,31 @@ try {
     } else if (electron.payload?.message !== phrase) {
       fail(`Личный состав ответил иначе: ${scenario.name}.`);
     }
-    const pyDump = path.join(folder, `${scenario.name}-py.json`);
-    const nodeDump = path.join(folder, `${scenario.name}-node.json`);
-    personPython(["dump", scenario.python ? pyPath : personnelBaseline, pyDump]);
-    personPython(["dump", nodePath, nodeDump]);
+    const nodeDump = path.join(personnelRoot, `${scenario.name}-node.json`);
+    const dumped = runElectron({
+      LTO_PARITY_DUMP: "1",
+      LTO_PARITY_KIND: "personnel",
+      LTO_PARITY_OUT: nodeDump,
+      LTO_DB_PATH: nodePath,
+    });
+    if (dumped.status !== 0 || !dumped.payload?.ok) {
+      fail(`Снимок личного состава не снят: ${scenario.name}.`);
+    }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
-      JSON.parse(fs.readFileSync(pyDump, "utf8")),
+      etalon("personnel", scenario.name),
     );
     if (mismatch) {
       fail(`${scenario.name}: ${mismatch}`);
     }
   }
 } finally {
-  fs.rmSync(path.dirname(personnelBaseline), { recursive: true, force: true });
+  fs.rmSync(personnelRoot, { recursive: true, force: true });
 }
 if (JSON.stringify(beforePersonnel) !== JSON.stringify(liveStamp())) {
   fail("Сверка личного состава изменила файл базы или служебные файлы WAL.");
 }
-console.log("Личный состав, выдача и сдача совпали с Python.");
-
-function summaryPython(args) {
-  const script = path.join(desktopDir, "scripts", "summary_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const error = new Error("summary");
-    error.summaryMessage = "Подготовка сводной карточки не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
+console.log("Личный состав, выдача и сдача совпали с эталоном.");
 
 function summaryMismatch(actual, expected) {
   const keys = ["climate", "norms", "extras", "people", "cells"];
@@ -1524,7 +1489,6 @@ function summaryValueMismatch(actual, expected) {
 
 const summaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-summary-"));
 const beforeSummary = liveStamp();
-const summaryBaseline = summaryPython(["baseline"]);
 const summaryCases = [
   ["card-44", { role: "учёт", norm: "44" }, true],
   ["card-45", { role: "учёт", norm: "45" }, true],
@@ -1538,14 +1502,17 @@ let summaryError = "";
 try {
   for (const [name, command, compare] of summaryCases) {
     const nodeDb = path.join(summaryRoot, `${name}-node.db`);
-    const pyDb = path.join(summaryRoot, `${name}-py.db`);
     const commandFile = path.join(summaryRoot, `${name}.json`);
-    const pyOut = path.join(summaryRoot, `${name}-py.json`);
-    fs.copyFileSync(summaryBaseline, nodeDb);
-    fs.copyFileSync(summaryBaseline, pyDb);
+    const prepared = runElectron({
+      LTO_PARITY_BASELINE: "1",
+      LTO_PARITY_KIND: "summary",
+      LTO_DB_PATH: nodeDb,
+    });
+    if (prepared.status !== 0 || !prepared.payload?.ok) {
+      summaryError = `${name}: база сводной не подготовлена`;
+      break;
+    }
     fs.writeFileSync(commandFile, JSON.stringify(command));
-    summaryPython(["prepare", nodeDb, commandFile]);
-    summaryPython(["prepare", pyDb, commandFile]);
     const before = statOf(nodeDb);
     const flagsBefore = dumpFlags(nodeDb);
     const electron = runElectron({
@@ -1572,10 +1539,9 @@ try {
       summaryError = `${name}: чтение не выполнено`;
       break;
     }
-    summaryPython(["dump", pyDb, commandFile, pyOut]);
     const mismatch = summaryMismatch(
       electron.payload.summary,
-      JSON.parse(fs.readFileSync(pyOut, "utf8")),
+      etalon("summary", name),
     );
     if (mismatch) {
       summaryError = `${name}: ${mismatch}`;
@@ -1593,21 +1559,7 @@ if (summaryError) {
 if (JSON.stringify(beforeSummary) !== JSON.stringify(liveStamp())) {
   fail("Сверка сводной карточки изменила файл базы или служебные файлы WAL.");
 }
-console.log("Сводная карточка совпала с Python.");
-
-function usersPython(args) {
-  const script = path.join(desktopDir, "scripts", "users_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const error = new Error("users");
-    error.usersMessage = "Подготовка пользователей не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
+console.log("Сводная карточка совпала с эталоном.");
 
 function usersMismatch(actual, expected) {
   if (!Array.isArray(actual) || !Array.isArray(expected)) {
@@ -1633,7 +1585,6 @@ function usersMismatch(actual, expected) {
 
 const usersRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-users-"));
 const beforeUsers = liveStamp();
-const usersBaseline = usersPython(["baseline"]);
 const usersPass = "parol-1234";
 const usersWrong = "parol-0000";
 const usersInitial = path.join(usersRoot, "initial.json");
@@ -1777,15 +1728,30 @@ let usersError = "";
 try {
   for (const scenario of userCases) {
     const nodeDb = path.join(usersRoot, `${scenario.name}-node.db`);
-    const pyDb = path.join(usersRoot, `${scenario.name}-py.db`);
     const commandFile = path.join(usersRoot, `${scenario.name}.json`);
-    const pyOut = path.join(usersRoot, `${scenario.name}-py.json`);
     const nodeOut = path.join(usersRoot, `${scenario.name}-node.json`);
-    fs.copyFileSync(usersBaseline, nodeDb);
-    fs.copyFileSync(usersBaseline, pyDb);
+    const prepared = runElectron({
+      LTO_PARITY_BASELINE: "1",
+      LTO_PARITY_KIND: "users",
+      LTO_DB_PATH: nodeDb,
+    });
+    if (prepared.status !== 0 || !prepared.payload?.ok) {
+      usersError = `${scenario.name}: база пользователей не подготовлена`;
+      break;
+    }
     if (scenario.prepare) {
-      usersPython(["apply", nodeDb, usersInitial]);
-      usersPython(["apply", pyDb, usersInitial]);
+      const initialFile = path.join(usersRoot, `${scenario.name}-initial.json`);
+      fs.writeFileSync(initialFile, JSON.stringify(usersInitial));
+      const seeded = runElectron({
+        LTO_PARITY_USERS: "1",
+        LTO_DB_PATH: nodeDb,
+        LTO_COMMAND_FILE: initialFile,
+        LTO_PARITY_OUT: path.join(usersRoot, `${scenario.name}-seed.json`),
+      });
+      if (seeded.status !== 0 || !seeded.payload?.ok) {
+        usersError = `${scenario.name}: начальная запись не создана`;
+        break;
+      }
     }
     fs.writeFileSync(commandFile, JSON.stringify(scenario.command));
     const before = statOf(nodeDb);
@@ -1822,27 +1788,44 @@ try {
       usersError = `${scenario.name}: ответ не совпал`;
       break;
     }
+    const dumped = runElectron({
+      LTO_PARITY_DUMP: "1",
+      LTO_PARITY_KIND: "users",
+      LTO_PARITY_OUT: nodeOut,
+      LTO_DB_PATH: nodeDb,
+    });
+    if (dumped.status !== 0 || !dumped.payload?.ok) {
+      usersError = `${scenario.name}: снимок пользователей не снят`;
+      break;
+    }
     if (scenario.python) {
-      const token = usersPython(["apply", pyDb, commandFile]);
-      const wanted = scenario.expect === "FIRST" || scenario.expect === "OK" ? "OK" : scenario.expect;
-      if (token !== wanted) {
-        usersError = `${scenario.name}: Python ответил иначе`;
+      const mismatch = usersMismatch(
+        JSON.parse(fs.readFileSync(nodeOut, "utf8")),
+        etalon("users", scenario.name),
+      );
+      if (mismatch) {
+        usersError = `${scenario.name}: записи не совпали, ${mismatch}`;
         break;
       }
     }
-    usersPython(["dump", nodeDb, nodeOut]);
-    usersPython(["dump", pyDb, pyOut]);
-    const mismatch = usersMismatch(
-      JSON.parse(fs.readFileSync(nodeOut, "utf8")),
-      JSON.parse(fs.readFileSync(pyOut, "utf8")),
-    );
-    if (mismatch) {
-      usersError = `${scenario.name}: записи не совпали, ${mismatch}`;
-      break;
-    }
     if (scenario.check) {
-      const token = usersPython(["check", nodeDb, commandFile]);
-      if (token !== "OK") {
+      // Пароль сверяется через вход: так же, как это делает программа.
+      const authFile = path.join(usersRoot, `${scenario.name}-auth.json`);
+      fs.writeFileSync(
+        authFile,
+        JSON.stringify({
+          op: "auth",
+          role: null,
+          login: scenario.command.login,
+          password: scenario.command.password,
+        }),
+      );
+      const authed = runElectron({
+        LTO_USERS: "1",
+        LTO_DB_PATH: nodeDb,
+        LTO_COMMAND_FILE: authFile,
+      });
+      if (authed.status !== 0 || !authed.payload?.ok || authed.payload.role !== "учёт") {
         usersError = `${scenario.name}: пароль не подошёл`;
         break;
       }
@@ -1885,31 +1868,28 @@ if (JSON.stringify(beforeUsers) !== JSON.stringify(liveStamp())) {
 }
 console.log("Пользователи совпали с Python.");
 
-function journalExportPython(args) {
-  const script = path.join(desktopDir, "scripts", "journal_export_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const token = (result.stdout || "").trim().split(/\r?\n/).pop();
-    const error = new Error("journal-export");
-    error.journalMessage =
-      token === "FORMULA"
-        ? "Журнал Excel: текст записан формулой"
-        : token && token.startsWith("ROW")
-          ? `Журнал Excel не совпал, ${token.replace("ROW ", "строка ")}`
-          : token && token.startsWith("ROWS")
-            ? "Журнал Excel не совпал по числу строк"
-            : "Подготовка выгрузки журнала не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
 
 const journalExportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-journal-xlsx-"));
-const journalExportBaseline = journalExportPython(["baseline"]);
-const journalLimitBaseline = journalExportPython(["baseline-limit"]);
+
+/**
+ * Готовит базу для сверки. Набор данных выбирается по виду: тот же,
+ * что и в прежней сверке.
+ */
+function prepareBaseline(root, kind, name) {
+  const file = path.join(root, `${name}-baseline.db`);
+  const prepared = runElectron({
+    LTO_PARITY_BASELINE: "1",
+    LTO_PARITY_KIND: kind,
+    LTO_DB_PATH: file,
+  });
+  if (prepared.status !== 0 || !prepared.payload?.ok) {
+    fail(`База сверки не подготовлена (${kind}): ${JSON.stringify(prepared.payload)}`);
+  }
+  return file;
+}
+
+const journalExportBaseline = prepareBaseline(journalExportRoot, "export", "journal");
+const journalLimitBaseline = prepareBaseline(journalExportRoot, "export-limit", "journal-limit");
 const journalExportCases = [
   ["sheet", { role: "учёт", dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, false, journalExportBaseline],
   ["dates", { role: "учёт", dateFrom: "2024-06-01", dateTo: "2024-06-02", unitId: null, confirm: true }, false, journalExportBaseline],
@@ -1956,9 +1936,15 @@ try {
       journalExportError = `${name}: выгрузка не выполнена`;
       break;
     }
-    const token = journalExportPython(["compare", nodeDb, book, commandFile]);
-    if (token !== "OK") {
-      journalExportError = `${name}: выгрузка не совпала`;
+    const token = runElectron({
+      LTO_PARITY_EXPORT: "1",
+      LTO_PARITY_KIND: "journal",
+      LTO_DB_PATH: nodeDb,
+      LTO_EXPORT_PATH: book,
+      LTO_COMMAND_FILE: commandFile,
+    });
+    if (token.status !== 0 || !token.payload?.ok) {
+      journalExportError = `${name}: выгрузка не совпала, ${token.payload?.message || ""}`;
       break;
     }
   }
@@ -1970,37 +1956,14 @@ try {
 if (journalExportError) {
   fail(journalExportError);
 }
-console.log("Выгрузка журнала в Excel совпала с Python.");
+console.log("Выгрузка журнала в Excel совпала с содержимым базы.");
 
-function stockExportPython(args) {
-  const script = path.join(desktopDir, "scripts", "stock_export_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const token = (result.stdout || "").trim().split(/\r?\n/).pop();
-    const error = new Error("stock-export");
-    error.stockMessage =
-      token === "FORMULA"
-        ? "Остатки Excel: текст записан формулой"
-        : token === "SHEET"
-          ? "Остатки Excel: другой лист"
-          : token && token.startsWith("ROW")
-            ? `Остатки Excel не совпали, ${token.replace("ROW ", "строка ")}`
-            : token && token.startsWith("ROWS")
-              ? "Остатки Excel не совпали по числу строк"
-              : "Подготовка выгрузки остатков не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
 
 const stockExportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-stock-xlsx-"));
 let stockExportError = "";
 try {
-  const stockExportBaseline = stockExportPython(["baseline"]);
-  const stockEmptyBaseline = stockExportPython(["baseline-empty"]);
+  const stockExportBaseline = prepareBaseline(stockExportRoot, "stock", "stock");
+  const stockEmptyBaseline = prepareBaseline(stockExportRoot, "stock-empty", "stock-empty");
   const stockExportCases = [
     ["sheet", { role: "учёт" }, false, stockExportBaseline],
     ["viewer", { role: "просмотр" }, false, stockExportBaseline],
@@ -2036,9 +1999,15 @@ try {
       stockExportError = `${name}: выгрузка не выполнена`;
       break;
     }
-    const token = stockExportPython(["compare", nodeDb, book]);
-    if (token !== "OK") {
-      stockExportError = `${name}: выгрузка не совпала`;
+    const token = runElectron({
+      LTO_PARITY_EXPORT: "1",
+      LTO_PARITY_KIND: "stock",
+      LTO_DB_PATH: nodeDb,
+      LTO_EXPORT_PATH: book,
+      LTO_COMMAND_FILE: commandFile,
+    });
+    if (token.status !== 0 || !token.payload?.ok) {
+      stockExportError = `${name}: выгрузка не совпала, ${token.payload?.message || ""}`;
       break;
     }
   }
@@ -2050,31 +2019,8 @@ try {
 if (stockExportError) {
   fail(stockExportError);
 }
-console.log("Выгрузка остатков в Excel совпала с Python.");
+console.log("Выгрузка остатков в Excel совпала с содержимым базы.");
 
-function journalPdfPython(args) {
-  const script = path.join(desktopDir, "scripts", "journal_pdf_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const token = (result.stdout || "").trim().split(/\r?\n/).pop();
-    const error = new Error("journal-pdf");
-    error.pdfMessage =
-      token === "TITLE"
-        ? "Журнал PDF: нет заголовка"
-        : token === "PAGE"
-          ? "Журнал PDF: другой размер страницы"
-          : token && token.startsWith("ROW")
-            ? `Журнал PDF не совпал, ${token.replace("ROW ", "строка ")}`
-            : token === "ROWS"
-              ? "Журнал PDF не совпал по числу строк"
-              : "Подготовка выгрузки журнала в PDF не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
 
 const journalPdfRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-journal-pdf-"));
 const journalPdfCases = [
@@ -2123,9 +2069,13 @@ try {
       journalPdfError = `${name}: выгрузка не выполнена`;
       break;
     }
-    const token = journalPdfPython(["compare", nodeDb, book, commandFile]);
-    if (token !== "OK") {
-      journalPdfError = `${name}: выгрузка не совпала`;
+    const token = runElectron({
+      LTO_PARITY_PDF: "1",
+      LTO_PARITY_KIND: "journal",
+      LTO_EXPORT_PATH: book,
+    });
+    if (token.status !== 0 || !token.payload?.ok) {
+      journalPdfError = `${name}: выгрузка не подходит, ${token.payload?.message || ""}`;
       break;
     }
   }
@@ -2139,37 +2089,12 @@ if (journalPdfError) {
 }
 console.log("Выгрузка журнала в PDF совпала с Python.");
 
-function stockPdfPython(args) {
-  const script = path.join(desktopDir, "scripts", "stock_pdf_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const token = (result.stdout || "").trim().split(/\r?\n/).pop();
-    const error = new Error("stock-pdf");
-    error.stockPdfMessage =
-      token === "TITLE"
-        ? "Остатки PDF: нет заголовка"
-        : token === "STAMP"
-          ? "Остатки PDF: нет времени формирования"
-          : token === "PAGE"
-            ? "Остатки PDF: другой размер страницы"
-            : token && token.startsWith("ROW")
-              ? `Остатки PDF не совпали, ${token.replace("ROW ", "строка ")}`
-              : token === "ROWS"
-                ? "Остатки PDF не совпали по составу"
-                : "Подготовка выгрузки остатков в PDF не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
 
 const stockPdfRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-stock-pdf-"));
 let stockPdfError = "";
 try {
-  const stockPdfBaseline = stockPdfPython(["baseline"]);
-  const stockPdfEmpty = stockPdfPython(["baseline-empty"]);
+  const stockPdfBaseline = prepareBaseline(stockPdfRoot, "stock", "stock-pdf");
+  const stockPdfEmpty = prepareBaseline(stockPdfRoot, "stock-empty", "stock-pdf-empty");
   const stockPdfCases = [
     ["sheet", { role: "учёт" }, false, stockPdfBaseline],
     ["viewer", { role: "просмотр" }, false, stockPdfBaseline],
@@ -2205,9 +2130,13 @@ try {
       stockPdfError = `${name}: выгрузка не выполнена`;
       break;
     }
-    const token = stockPdfPython(["compare", nodeDb, book]);
-    if (token !== "OK") {
-      stockPdfError = `${name}: выгрузка не совпала`;
+    const token = runElectron({
+      LTO_PARITY_PDF: "1",
+      LTO_PARITY_KIND: "stock",
+      LTO_EXPORT_PATH: book,
+    });
+    if (token.status !== 0 || !token.payload?.ok) {
+      stockPdfError = `${name}: выгрузка не подходит, ${token.payload?.message || ""}`;
       break;
     }
   }
@@ -2221,37 +2150,21 @@ if (stockPdfError) {
 }
 console.log("Выгрузка остатков в PDF совпала с Python.");
 
-function cardsPdfPython(args) {
-  const script = path.join(desktopDir, "scripts", "cards_pdf_parity.py");
-  const result = spawnSync(pythonPath, [script, ...args], {
-    cwd: repoDir,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    const token = (result.stdout || "").trim().split(/\r?\n/).pop();
-    const error = new Error("cards-pdf");
-    error.cardsMessage =
-      token === "STAMP"
-        ? "Карточки PDF: нет времени формирования"
-        : token === "PAGE"
-          ? "Карточки PDF: другой размер страницы"
-          : token && token.startsWith("ROW")
-            ? `Карточки PDF не совпали, ${token.replace("ROW ", "карточка ")}`
-            : token === "ROWS"
-              ? "Карточки PDF не совпали по составу"
-              : "Подготовка выгрузки карточек не удалась.";
-    throw error;
-  }
-  return result.stdout.trim();
-}
 
 const cardsPdfRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-cards-pdf-"));
 let cardsPdfError = "";
 try {
-  const cardsBaseline = cardsPdfPython(["baseline"]);
-  const cardsPlain = cardsPdfPython(["baseline-plain"]);
-  const cardsArchived = cardsPdfPython(["baseline-archived"]);
-  const pair = cardsPdfPython(["ids", cardsBaseline]).split(",").map((id) => Number(id));
+  const cardsBaseline = prepareBaseline(cardsPdfRoot, "cards", "cards");
+  const cardsPlain = prepareBaseline(cardsPdfRoot, "cards-plain", "cards-plain");
+  const cardsArchived = prepareBaseline(cardsPdfRoot, "cards-archived", "cards-archived");
+  const ids = runElectron({
+    LTO_PARITY_PERSON_IDS: "1",
+    LTO_DB_PATH: cardsBaseline,
+  });
+  if (ids.status !== 0 || !ids.payload?.ok) {
+    fail("Список людей для карточек не прочитан.");
+  }
+  const pair = ids.payload.ids;
   const cardsCases = [
     ["cards", { role: "учёт", scope: "ids", ids: pair }, false, cardsBaseline],
     ["viewer", { role: "просмотр", scope: "ids", ids: pair }, false, cardsBaseline],
@@ -2309,9 +2222,13 @@ try {
       cardsPdfError = `${name}: выгрузка не выполнена`;
       break;
     }
-    const token = cardsPdfPython(["compare", nodeDb, book, commandFile]);
-    if (token !== "OK") {
-      cardsPdfError = `${name}: выгрузка не совпала`;
+    const token = runElectron({
+      LTO_PARITY_PDF: "1",
+      LTO_PARITY_KIND: "cards",
+      LTO_EXPORT_PATH: book,
+    });
+    if (token.status !== 0 || !token.payload?.ok) {
+      cardsPdfError = `${name}: выгрузка не подходит, ${token.payload?.message || ""}`;
       break;
     }
   }

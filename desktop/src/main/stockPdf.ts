@@ -7,6 +7,9 @@ const MM = 72 / 25.4;
 const COLUMN_WIDTHS = [32, 70, 22, 22, 20].map((value) => value * MM);
 const SIZE_HEADERS = ["  Размер", "Н/Н (полный)", "Новое", "Б/у", "Ед. изм."];
 
+/** Заголовки, которые должны быть на странице выгрузки остатков. */
+export const STOCK_PDF_HEADERS = ["Остатки на складе"];
+
 type RowPaint = {
   fontSize: number;
   fill: string;

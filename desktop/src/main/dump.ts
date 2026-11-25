@@ -134,14 +134,22 @@ export function dumpDirectory(db: Database.Database): Dump {
   };
 }
 
+/**
+ * Таблицы с отметкой о создании. Отметка меняется при каждом запуске,
+ * поэтому в снимок не попадает.
+ */
+function withoutCreatedAt(db: Database.Database, table: string): unknown[][] {
+  return rows(db, table, "id", ["created_at"]);
+}
+
 export function dumpReverse(db: Database.Database): Dump {
   return {
     journal: journalPlain(db),
     stock_qty: rows(db, "stock_qty", "variant_id, category"),
     stock_serial: rows(db, "stock_serial"),
     person_issues: rows(db, "person_issues"),
-    personnel: rows(db, "personnel"),
-    work_orders: rows(db, "work_orders"),
+    personnel: withoutCreatedAt(db, "personnel"),
+    work_orders: withoutCreatedAt(db, "work_orders"),
     work_order_items: rows(db, "work_order_items"),
     audit: audit(db),
     flags: rows(db, "_init_flags", "name"),

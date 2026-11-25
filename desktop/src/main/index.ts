@@ -20,6 +20,15 @@ import {
 import { DatabaseGateError, liveDatabaseCandidates } from "./databasePath";
 import { defaultDataDirs, loadDefaultNorms } from "./defaultNorms";
 import { logLto } from "./log";
+import {
+  buildBaseline,
+  prepareSummary,
+  seedUser,
+  snapshot,
+  summarySnapshot,
+  usersSnapshot,
+  writeSnapshot,
+} from "./parityHarness";
 import { openReadOnlyDatabase, openWritableDatabase } from "./openDatabase";
 import type { DatabaseSnapshot } from "./openDatabase";
 import {
@@ -81,15 +90,19 @@ import {
 } from "./posting";
 import { ReverseError, operationView, reversePosting, type ReverseTarget } from "./reverse";
 import {
+  JOURNAL_SHEET_HEADERS,
+  JOURNAL_SHEET_TITLE,
   ensureXlsxPath,
   journalExportConfirmText,
   journalExportCount,
   journalExportMessage,
   writeJournalWorkbook,
 } from "./journalExport";
-import { writeStockWorkbook } from "./stockExport";
-import { ensurePdfPath, writeJournalPdf } from "./journalPdf";
-import { writeStockPdf } from "./stockPdf";
+import { STOCK_SHEET_HEADERS, STOCK_SHEET_TITLE, writeStockWorkbook } from "./stockExport";
+import { compareGrid, journalGrid, readSheet, stockGrid } from "./exportCheck";
+import { JOURNAL_PDF_HEADERS, ensurePdfPath, writeJournalPdf } from "./journalPdf";
+import { STOCK_PDF_HEADERS, writeStockPdf } from "./stockPdf";
+import { checkPdf, readPdf } from "./pdfCheck";
 import {
   CARD_PDF_EMPTY,
   CARD_PDF_NO_PEOPLE,
@@ -449,6 +462,244 @@ type UsersCommand = {
   password2?: string;
   userRole?: string;
 };
+
+/**
+ * Готовит базу для сверки: создаёт файл со схемой и данными набора.
+ * Дальше сценарий применяется к копии этой базы.
+ */
+async function runParityBaseline(): Promise<CheckResult> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const kind = process.env.LTO_PARITY_KIND?.trim() ?? "";
+  if (!dbPath || !kind) {
+    return { ok: false, message: "Подготовка базы сверки не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    await loadDefaultNorms(opened, defaultDataDirs([app.getAppPath(), __dirname]));
+    establishSession("учёт");
+    buildBaseline(opened, kind);
+    clearSession();
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "База сверки не подготовлена." };
+  } finally {
+    opened?.close();
+  }
+}
+
+/** Снимает с базы снимок состояния и кладёт его в файл. */
+function runParityDump(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const outPath = process.env.LTO_PARITY_OUT?.trim();
+  const kind = process.env.LTO_PARITY_KIND?.trim() ?? "";
+  if (!dbPath || !outPath || !kind) {
+    return { ok: false, message: "Снимок состояния не настроен." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    const payload = kind === "users" ? usersSnapshot(opened) : snapshot(opened, kind);
+    writeSnapshot(outPath, payload);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Снимок состояния не снят." };
+  } finally {
+    opened?.close();
+  }
+}
+
+/**
+ * Готовит копию базы под сценарий сводной карточки и снимает саму карточку.
+ */
+function runParitySummary(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_PARITY_OUT?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сводная карточка не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as {
+      role: string | null;
+      norm: string;
+      dropClimate?: boolean;
+      wipe?: boolean;
+    };
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    prepareSummary(opened, command.dropClimate === true, command.wipe === true);
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    const card = summarySnapshot(opened, command.norm ?? "");
+    writeSnapshot(outPath, card);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Сводная карточка не снята." };
+  } finally {
+    opened?.close();
+  }
+}
+
+/**
+ * Создаёт учётную запись по команде и снимает список пользователей.
+ */
+function runParityUsers(): CheckResult {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const outPath = process.env.LTO_PARITY_OUT?.trim();
+  if (!dbPath || !commandFile || !outPath) {
+    return { ok: false, message: "Сверка пользователей не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as {
+      login?: string;
+      password?: string;
+      seedRole?: string;
+      userRole?: string;
+    };
+    opened = openWritableDatabase(dbPath, livePaths()).db;
+    clearSession();
+    establishSession("учёт");
+    seedUser(opened, command);
+    clearSession();
+    writeSnapshot(outPath, usersSnapshot(opened));
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Учётная запись не создана." };
+  } finally {
+    opened?.close();
+  }
+}
+
+/**
+ * Сверяет выгруженную книгу с тем, что должно быть в ней.
+ * Возвращает текст расхождения или пустую строку, когда всё совпало.
+ */
+async function runParityExportCheck(): Promise<CheckResult> {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  const commandFile = process.env.LTO_COMMAND_FILE?.trim();
+  const bookPath = process.env.LTO_EXPORT_PATH?.trim();
+  const kind = process.env.LTO_PARITY_KIND?.trim() ?? "";
+  if (!dbPath || !commandFile || !bookPath || !kind) {
+    return { ok: false, message: "Сверка выгрузки не настроена." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    const command = JSON.parse(fs.readFileSync(commandFile, "utf8")) as {
+      role: string | null;
+      dateFrom?: string;
+      dateTo?: string;
+      unitId?: number | null;
+    };
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    clearSession();
+    if (command.role === "учёт" || command.role === "просмотр") {
+      establishSession(command.role);
+    }
+    const query = {
+      role: command.role,
+      dateFrom: command.dateFrom ?? "",
+      dateTo: command.dateTo ?? "",
+      unitId: command.unitId ?? null,
+    };
+    const expected =
+      kind === "journal"
+        ? journalGrid(opened, query)
+        : stockGrid(opened);
+    const sheet =
+      kind === "journal"
+        ? await readSheet(bookPath, JOURNAL_SHEET_TITLE, JOURNAL_SHEET_HEADERS.length)
+        : await readSheet(bookPath, STOCK_SHEET_TITLE, STOCK_SHEET_HEADERS.length);
+    if (sheet.formulas) {
+      return { ok: false, message: "В выгрузке текст записан формулой" };
+    }
+    const mismatch = compareGrid(sheet.rows, expected);
+    if (mismatch) {
+      return { ok: false, message: `Выгрузка не совпала: ${mismatch}` };
+    }
+    return { ok: true };
+  } catch (error) {
+    logLto(error);
+    return { ok: false, message: "Выгрузка не прочитана." };
+  } finally {
+    opened?.close();
+  }
+}
+
+/**
+ * Проверяет выгруженный PDF: формат страниц, наличие текста и повтор
+ * заголовков таблицы на каждой странице.
+ */
+async function runParityPdfCheck(): Promise<CheckResult> {
+  const pdfPath = process.env.LTO_EXPORT_PATH?.trim();
+  const kind = process.env.LTO_PARITY_KIND?.trim() ?? "";
+  if (!pdfPath || !kind) {
+    return { ok: false, message: "Проверка PDF не настроена." };
+  }
+  try {
+    const info = await readPdf(pdfPath);
+    const headers = kind === "journal" ? JOURNAL_PDF_HEADERS : STOCK_PDF_HEADERS;
+    const problem = checkPdf(info, headers);
+    if (problem) {
+      return { ok: false, message: `PDF не подходит: ${problem}` };
+    }
+    return { ok: true };
+  } catch (error) {
+    logLto(error);
+    return { ok: false, message: "PDF не прочитан." };
+  }
+}
+
+/**
+ * Первые два неархивных активных человека: их номера нужны, чтобы
+ * выгрузить карточки по списку.
+ */
+function runParityPersonIds():
+  | { ok: true; ids: number[] }
+  | { ok: false; message: string } {
+  const dbPath = process.env.LTO_DB_PATH?.trim();
+  if (!dbPath) {
+    return { ok: false, message: "Список людей не настроен." };
+  }
+  let opened: Database.Database | null = null;
+  try {
+    opened = openReadOnlyDatabase(dbPath, livePaths()).db;
+    const rows = opened
+      .prepare(
+        "SELECT id FROM personnel WHERE status = 'active' AND COALESCE(archived, 0) = 0 ORDER BY id LIMIT 2",
+      )
+      .all() as Array<{ id: number }>;
+    return { ok: true, ids: rows.map((row) => Number(row.id)) };
+  } catch (error) {
+    if (error instanceof DatabaseGateError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Список людей не прочитан." };
+  } finally {
+    opened?.close();
+  }
+}
 
 function runUsers():
   | { ok: true; role?: string; users?: { id: number; login: string; role: string }[] }
@@ -2042,6 +2293,41 @@ if (process.env.LTO_HOLD_FILE) {
 } else if (process.env.LTO_NOMENCLATURE_IMPORT === "1") {
   void app.whenReady().then(async () => {
     const result = await runNomenclatureImport();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_BASELINE === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runParityBaseline();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_DUMP === "1") {
+  void app.whenReady().then(() => {
+    const result = runParityDump();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_SUMMARY === "1") {
+  void app.whenReady().then(() => {
+    const result = runParitySummary();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_USERS === "1") {
+  void app.whenReady().then(() => {
+    const result = runParityUsers();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_EXPORT === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runParityExportCheck();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_PDF === "1") {
+  void app.whenReady().then(async () => {
+    const result = await runParityPdfCheck();
+    writeJson(result, result.ok ? 0 : 1);
+  });
+} else if (process.env.LTO_PARITY_PERSON_IDS === "1") {
+  void app.whenReady().then(() => {
+    const result = runParityPersonIds();
     writeJson(result, result.ok ? 0 : 1);
   });
 } else if (process.env.LTO_NOMENCLATURE === "1") {

@@ -43,13 +43,22 @@ SUMMARY_CASES = [
     ("card-viewer", {"role": "просмотр", "norm": "44"}),
 ]
 
-# Пользователи: первый вход в пустой базе.
+# Пользователи: первый вход в пустой базе и добавление записи.
+USERS_PASS = "parol-1234"
+
 USERS_CASES = [
-    ("first-ok", {"op": "first", "role": None, "login": "u-write", "password": "parol-1234", "password2": "parol-1234", "userRole": "учёт"}),
-    ("first-role", {"op": "first", "role": None, "login": "u-write", "password": "parol-1234", "password2": "parol-1234", "userRole": "просмотр", "seedRole": "учёт"}),
-    ("first-blank", {"op": "first", "role": None, "login": "   ", "password": "parol-1234", "password2": "parol-1234"}),
-    ("first-short", {"op": "first", "role": None, "login": "u-write", "password": "1234567", "password2": "1234567"}),
+    ("first-ok", {"op": "first", "role": None, "login": "u-write", "password": USERS_PASS, "password2": USERS_PASS, "userRole": "учёт"}, False),
+    ("first-role", {"op": "first", "role": None, "login": "u-write", "password": USERS_PASS, "password2": USERS_PASS, "userRole": "просмотр", "seedRole": "учёт"}, False),
+    ("first-blank", {"op": "first", "role": None, "login": "   ", "password": USERS_PASS, "password2": USERS_PASS}, False),
+    ("first-short", {"op": "first", "role": None, "login": "u-write", "password": "1234567", "password2": "1234567"}, False),
+    ("add-read", {"op": "add", "role": "учёт", "login": "u-read", "password": USERS_PASS, "userRole": "просмотр"}, True),
+    ("add-case", {"op": "add", "role": "учёт", "login": " U-Write ", "password": USERS_PASS, "userRole": "просмотр"}, True),
+    ("add-role", {"op": "add", "role": "учёт", "login": "u-read", "password": USERS_PASS, "userRole": "админ"}, True),
+    ("add-viewer", {"op": "add", "role": "просмотр", "login": "u-read", "password": USERS_PASS, "userRole": "просмотр"}, True),
 ]
+
+# Начальная учётная запись для сценариев с подготовкой.
+USERS_INITIAL = {"login": "u-write", "password": USERS_PASS, "userRole": "учёт", "role": "учёт"}
 
 
 def run(script: str, args: list) -> str:
@@ -145,10 +154,43 @@ def fix_flags(payload: dict) -> dict:
     return payload
 
 
+# Таблицы, где отметка о создании меняется при каждом запуске.
+WITHOUT_CREATED_AT = {
+    "personnel": "created_at",
+    "work_orders": "created_at",
+}
+
+
+def drop_created_at(payload: dict) -> dict:
+    """Убирает отметку о создании: она меняется при каждом запуске.
+
+    Колонка опознаётся по значению вида "ГГГГ-ММ-ДД ЧЧ:ММ:СС" в позиции,
+    где в других группах стоит отметка о создании.
+    """
+    for table in ("personnel", "work_orders"):
+        rows = payload.get(table)
+        if not isinstance(rows, list) or not rows:
+            continue
+        index = None
+        for position, value in enumerate(rows[0]):
+            text = str(value)
+            if len(text) == 19 and text[4] == "-" and text[10] == " ":
+                index = position
+                break
+        if index is None:
+            continue
+        payload[table] = [
+            row[:index] + row[index + 1:] if index < len(row) else row for row in rows
+        ]
+    return payload
+
+
 def write_snapshot(target: Path, payload: dict) -> None:
     """Записывает снимок в едином виде."""
     target.write_text(
-        json.dumps(fix_flags(normalize(payload)), ensure_ascii=False, indent=1),
+        json.dumps(
+            fix_flags(drop_created_at(normalize(payload))), ensure_ascii=False, indent=1
+        ),
         encoding="utf-8",
     )
 
@@ -197,11 +239,18 @@ def make_users_etalon() -> None:
         write_users(
             group_dir / "baseline.json", json.loads(dump_file.read_text(encoding="utf-8"))
         )
-        for name, command in USERS_CASES:
+        for name, command, prepare in USERS_CASES:
             py_db = baseline_dir / f"{name}-py.db"
             shutil.copyfile(baseline, py_db)
             command_file = baseline_dir / f"{name}.json"
             command_file.write_text(json.dumps(command, ensure_ascii=False), encoding="utf-8")
+            if prepare:
+                # Сценарий идёт по базе с начальной учётной записью.
+                initial_file = baseline_dir / f"{name}-initial.json"
+                initial_file.write_text(
+                    json.dumps(USERS_INITIAL, ensure_ascii=False), encoding="utf-8"
+                )
+                run("users_parity.py", ["apply", str(py_db), str(initial_file)])
             run("users_parity.py", ["apply", str(py_db), str(command_file)])
             dump_file = baseline_dir / f"{name}-py.json"
             run("users_parity.py", ["dump", str(py_db), str(dump_file)])

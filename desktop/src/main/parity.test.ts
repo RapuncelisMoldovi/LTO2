@@ -6,18 +6,23 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { applySchema } from "./schema";
-import { clearSession, establishSession, loginKey } from "./session";
+import { clearSession, establishSession } from "./session";
+import { loginKey } from "./loginKey";
 import { defaultDataDirs, loadDefaultNorms } from "./defaultNorms";
 import {
   directoryBaseline,
   nomenclatureBaseline,
+  personnelBaseline,
   postingBaseline,
+  reverseBaseline,
 } from "./parityBaseline";
 import {
   compareDump,
   dumpDirectory,
   dumpNomenclature,
   dumpPosting,
+  dumpReverse,
+  dumpPersonnel,
   type Dump,
 } from "./dump";
 
@@ -83,6 +88,26 @@ test("проведение и наряды совпадают с эталоно�
   const db = await makeDb(postingBaseline);
   try {
     const mismatch = compareDump(dumpPosting(db), etalon("posting", "baseline"));
+    assert.equal(mismatch, null);
+  } finally {
+    db.close();
+  }
+});
+
+test("отмена проводки совпадает с эталоном прежней программы", async () => {
+  const db = await makeDb(reverseBaseline);
+  try {
+    const mismatch = compareDump(dumpReverse(db), etalon("reverse", "baseline"));
+    assert.equal(mismatch, null);
+  } finally {
+    db.close();
+  }
+});
+
+test("личный состав совпадает с эталоном прежней программы", async () => {
+  const db = await makeDb(personnelBaseline);
+  try {
+    const mismatch = compareDump(dumpPersonnel(db), etalon("personnel", "baseline"));
     assert.equal(mismatch, null);
   } finally {
     db.close();
