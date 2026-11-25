@@ -1,0 +1,1642 @@
+{
+ "nomenclature": {
+  "phrases": {
+   "OK": "",
+   "DUPLICATE": "Вариант с таким полным кодом уже существует.",
+   "STOCK": "На складе есть остаток. Сначала спишите его. Журнал не удаляется.",
+   "DENIED": "Недостаточно прав. Эта роль только для просмотра."
+  },
+  "scenarios": [
+   {
+    "name": "create",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "createItem",
+       "name": "Новая куртка",
+       "baseCode": "4400000301",
+       "uom": "шт",
+       "itemType": "qty",
+       "category": "парашютно-десантное"
+      }
+     ]
+    }
+   },
+   {
+    "name": "category",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "createItem",
+       "name": "Без категории",
+       "baseCode": "4400000302",
+       "uom": "шт",
+       "itemType": "qty",
+       "category": "неизвестная"
+      }
+     ]
+    }
+   },
+   {
+    "name": "edit",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "updateItem",
+       "baseCode": "4400000204",
+       "name": "Ряд обновлён",
+       "uom": "шт",
+       "itemType": "qty",
+       "category": "лётное снаряжение"
+      },
+      {
+       "op": "updateVariant",
+       "fullCode": "4400000248",
+       "sizeName": "50",
+       "nextFullCode": "4400000250"
+      }
+     ]
+    }
+   },
+   {
+    "name": "duplicate",
+    "expect": "DUPLICATE",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addVariant",
+       "baseCode": "4400000201",
+       "sizeName": "52",
+       "fullCode": "4400000205"
+      }
+     ]
+    }
+   },
+   {
+    "name": "delete",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteItem",
+       "baseCode": "4400000201"
+      }
+     ]
+    }
+   },
+   {
+    "name": "stock",
+    "expect": "STOCK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteItem",
+       "baseCode": "4400000202"
+      }
+     ]
+    }
+   },
+   {
+    "name": "archive",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteItem",
+       "baseCode": "4400000203"
+      }
+     ]
+    }
+   },
+   {
+    "name": "size",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteVariant",
+       "fullCode": "4400000248"
+      }
+     ]
+    }
+   },
+   {
+    "name": "viewer",
+    "expect": "DENIED",
+    "python": true,
+    "command": {
+     "role": "просмотр",
+     "steps": [
+      {
+       "op": "createItem",
+       "name": "Чужая",
+       "baseCode": "4400000303",
+       "uom": "шт",
+       "itemType": "qty",
+       "category": "лётное снаряжение"
+      }
+     ]
+    }
+   },
+   {
+    "name": "nosession",
+    "expect": "DENIED",
+    "python": false,
+    "command": {
+     "role": null,
+     "steps": [
+      {
+       "op": "createItem",
+       "name": "Без входа",
+       "baseCode": "4400000304",
+       "uom": "шт",
+       "itemType": "qty",
+       "category": "лётное снаряжение"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "directory": {
+  "phrases": {
+   "OK": "",
+   "EMPTY": "Наименование не может быть пустым.",
+   "DUPLICATE": "Подразделение с таким именем уже существует.",
+   "PROTECTED": "Подразделение «Вещевой склад» — системное, его нельзя удалить",
+   "USED": "Невозможно удалить подразделение, так как оно уже используется в операциях.",
+   "DENIED": "Недостаточно прав. Эта роль только для просмотра."
+  },
+  "scenarios": [
+   {
+    "name": "add-unit",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addUnit",
+       "name": "Цех альфа"
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-unit",
+    "expect": "EMPTY",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addUnit",
+       "name": "   "
+      }
+     ]
+    }
+   },
+   {
+    "name": "duplicate-unit",
+    "expect": "DUPLICATE",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addUnit",
+       "name": "Цех-1"
+      }
+     ]
+    }
+   },
+   {
+    "name": "delete-free",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addUnit",
+       "name": "Цех свободный"
+      },
+      {
+       "op": "deleteUnit",
+       "name": "Цех свободный"
+      }
+     ]
+    }
+   },
+   {
+    "name": "protected-unit",
+    "expect": "PROTECTED",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteUnit",
+       "name": "Вещевой склад"
+      }
+     ]
+    }
+   },
+   {
+    "name": "used-unit",
+    "expect": "USED",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteUnit",
+       "name": "Цех журнала"
+      }
+     ]
+    }
+   },
+   {
+    "name": "norm-upsert",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "setNorm",
+       "baseCode": "4400000401",
+       "supplyNorm": "44",
+       "climate": "жаркий",
+       "quantity": 2,
+       "wearYears": 4
+      },
+      {
+       "op": "setNorm",
+       "baseCode": "4400000401",
+       "supplyNorm": "44",
+       "climate": "жаркий",
+       "quantity": 5,
+       "wearYears": null
+      }
+     ]
+    }
+   },
+   {
+    "name": "norm-unknown",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "setNorm",
+       "baseCode": "4400000401",
+       "supplyNorm": "99",
+       "climate": "тропики",
+       "quantity": 1,
+       "wearYears": null
+      }
+     ]
+    }
+   },
+   {
+    "name": "norm-delete",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteNorm",
+       "baseCode": "4400000401",
+       "supplyNorm": "45",
+       "climate": "умеренный"
+      }
+     ]
+    }
+   },
+   {
+    "name": "part",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "savePart",
+       "unitNumber": "45118",
+       "climate": "умеренный"
+      }
+     ]
+    }
+   },
+   {
+    "name": "viewer-unit",
+    "expect": "DENIED",
+    "python": true,
+    "command": {
+     "role": "просмотр",
+     "steps": [
+      {
+       "op": "addUnit",
+       "name": "Чужой цех"
+      }
+     ]
+    }
+   },
+   {
+    "name": "nosession-unit",
+    "expect": "DENIED",
+    "python": false,
+    "command": {
+     "role": null,
+     "steps": [
+      {
+       "op": "addUnit",
+       "name": "Без входа"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "reverse": {
+  "phrases": {
+   "OK": "",
+   "ALREADY": "S/N «СН-УЖЕ» уже на складе — возможно, операция уже была отменена",
+   "MISSING": "S/N «СН-НЕТ» не найден на складе",
+   "NOSTOCK": "Нет остатка категории 1 для изменения на -3",
+   "DENIED": "Недостаточно прав. Эта роль только для просмотра."
+  },
+  "scenarios": [
+   {
+    "name": "in-one",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-in-a",
+     "journalId": null
+    }
+   },
+   {
+    "name": "out-split",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-out-split",
+     "journalId": null
+    }
+   },
+   {
+    "name": "out-old",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-out-old",
+     "journalId": null
+    }
+   },
+   {
+    "name": "in-person",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-in-person",
+     "journalId": null
+    }
+   },
+   {
+    "name": "sn-out",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-sn-out",
+     "journalId": null
+    }
+   },
+   {
+    "name": "sn-cat2",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-sn-cat2",
+     "journalId": null
+    }
+   },
+   {
+    "name": "sn-in",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-sn-in",
+     "journalId": null
+    }
+   },
+   {
+    "name": "sn-already",
+    "expect": "ALREADY",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-sn-already",
+     "journalId": null
+    }
+   },
+   {
+    "name": "sn-missing",
+    "expect": "MISSING",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-sn-missing",
+     "journalId": null
+    }
+   },
+   {
+    "name": "no-stock",
+    "expect": "NOSTOCK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-no-stock",
+     "journalId": null
+    }
+   },
+   {
+    "name": "work-order",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "p-wo",
+     "journalId": null
+    }
+   },
+   {
+    "name": "legacy",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "postingId": "",
+     "journalId": null,
+     "journalDoc": "Д-ПУСТО-1"
+    }
+   },
+   {
+    "name": "viewer-reverse",
+    "expect": "DENIED",
+    "python": true,
+    "command": {
+     "role": "просмотр",
+     "postingId": "p-in-a",
+     "journalId": null
+    }
+   },
+   {
+    "name": "nosession-reverse",
+    "expect": "DENIED",
+    "python": false,
+    "command": {
+     "role": null,
+     "postingId": "p-in-a",
+     "journalId": null
+    }
+   }
+  ]
+ },
+ "posting": {
+  "phrases": {
+   "OK": "",
+   "SHORT": "Недостаточно на складе: требуется 4, доступно 1",
+   "MISSING": "S/N «СН-НЕТ» не найден на складе",
+   "DUPLICATE": "S/N «СН-ПАРА» уже числится на складе по этой позиции",
+   "LINKED": "Запись связана с другими данными.",
+   "DOC": "Введите номер учётного документа.",
+   "UNIT": "Выберите подразделение из справочника.",
+   "EMPTY": "Корзина пуста. Добавьте позицию из поиска.",
+   "ORDER": "Введите номер наряда.",
+   "DENIED": "Недостаточно прав. Эта роль только для просмотра."
+  },
+  "scenarios": [
+   {
+    "name": "in-two",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-ОБЩ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 2,
+         "category": 1
+        },
+        {
+         "fullCode": "4400000601",
+         "qty": 1,
+         "category": 1
+        }
+       ]
+      },
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-ОБЩ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 4,
+         "category": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "in-cat2",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-БУ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 3,
+         "category": 2
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "out-split",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "OUT",
+       "docName": "Д-ДОЛИ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000607",
+         "qty": 6
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "serial-in",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-СН",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000603",
+         "sn": "СН-НОВ",
+         "category": 1,
+         "manufactureYear": 2020
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "serial-other",
+    "expect": "DUPLICATE",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-ДРУГОЙ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000604",
+         "sn": "СН-ПАРА",
+         "category": 1,
+         "manufactureYear": 2018
+        }
+       ]
+      },
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-ПОВТОР",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000603",
+         "sn": "СН-ПАРА",
+         "category": 1,
+         "manufactureYear": 2018
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "serial-rollback",
+    "expect": "DUPLICATE",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-ОТКАТ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000605",
+         "qty": 2,
+         "category": 1
+        },
+        {
+         "fullCode": "4400000603",
+         "sn": "СН-ПАРА",
+         "category": 1,
+         "manufactureYear": 2019
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "serial-missing",
+    "expect": "MISSING",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "OUT",
+       "docName": "Д-НЕТ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000605",
+         "qty": 1
+        },
+        {
+         "fullCode": "4400000603",
+         "sn": "СН-НЕТ"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "shortage",
+    "expect": "SHORT",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "OUT",
+       "docName": "Д-МАЛО",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000602",
+         "qty": 4
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-doc",
+    "expect": "DOC",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 1,
+         "category": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-unit",
+    "expect": "UNIT",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-ПУСТО",
+       "docDate": "2024-06-01",
+       "unitName": null,
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 1,
+         "category": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-basket",
+    "expect": "EMPTY",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-КОР",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": []
+      }
+     ]
+    }
+   },
+   {
+    "name": "new-order",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addOrder",
+       "orderNo": "НР-НОВ",
+       "unitName": null,
+       "description": "новый"
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-order",
+    "expect": "ORDER",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addOrder",
+       "orderNo": "",
+       "unitName": null,
+       "description": ""
+      }
+     ]
+    }
+   },
+   {
+    "name": "add-twice",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "addItem",
+       "orderNo": "НР-СВОБ",
+       "fullCode": "4400000601",
+       "quantity": 2
+      },
+      {
+       "op": "addItem",
+       "orderNo": "НР-СВОБ",
+       "fullCode": "4400000601",
+       "quantity": 3
+      }
+     ]
+    }
+   },
+   {
+    "name": "update-item",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "updateItem",
+       "orderNo": "НР-СВОБ",
+       "fullCode": "4400000601",
+       "quantity": 9
+      }
+     ]
+    }
+   },
+   {
+    "name": "delete-item",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteItem",
+       "orderNo": "НР-СВОБ",
+       "fullCode": "4400000601"
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-order",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "OUT",
+       "docName": "Д-НАР",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000606",
+         "qty": 2
+        }
+       ],
+       "workOrderNo": "НР-ВЫД"
+      }
+     ]
+    }
+   },
+   {
+    "name": "edit-order",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "updateOrder",
+       "orderNo": "НР-ПРАВ",
+       "nextNo": "НР-ПРАВ-2",
+       "unitName": "Цех проведения",
+       "description": "после правки"
+      }
+     ]
+    }
+   },
+   {
+    "name": "delete-free",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteOrder",
+       "orderNo": "НР-СВОБ"
+      }
+     ]
+    }
+   },
+   {
+    "name": "delete-linked",
+    "expect": "LINKED",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "deleteOrder",
+       "orderNo": "НР-ЖУРН"
+      }
+     ]
+    }
+   },
+   {
+    "name": "viewer-post",
+    "expect": "DENIED",
+    "python": true,
+    "command": {
+     "role": "просмотр",
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-РОЛЬ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 1,
+         "category": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "nosession-post",
+    "expect": "DENIED",
+    "python": false,
+    "command": {
+     "role": null,
+     "steps": [
+      {
+       "op": "post",
+       "opType": "IN",
+       "docName": "Д-РОЛЬ",
+       "docDate": "2024-06-01",
+       "unitName": "Цех проведения",
+       "lines": [
+        {
+         "fullCode": "4400000601",
+         "qty": 1,
+         "category": 1
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "personnel": {
+  "phrases": {
+   "OK": "",
+   "REQUIRED": "Не заполнены обязательные поля:\n• Воинское звание\n• Фамилия\n• Имя\n• Отчество\n• Подразделение\n• Приказ о зачислении",
+   "ARCHIVE": "На руках есть имущество. Сначала примите сдачу. Карточка не стирается.",
+   "SHORT": "Недостаточно на складе: требуется 4, доступно 1",
+   "MISSING": "S/N «СН-НЕТ» не найден на складе",
+   "OVER": "За человеком числится меньше: требуется сдать 6, числится 5",
+   "NOTHELD": "S/N «СН-ЧУЖ» не числится за человеком",
+   "DUP": "S/N «СН-ГОД» указан в корзине несколько раз",
+   "ONSTOCK": "S/N «СН-СКЛ» уже на складе",
+   "DOC": "Введите номер учётного документа.",
+   "EMPTY": "Добавьте хотя бы одну позицию в выдачу.",
+   "UNIT": "Подразделения человека нет в справочнике. Выберите его в карточке, новое из текста не создаётся.",
+   "DENIED": "Недостаточно прав. Эта роль только для просмотра."
+  },
+  "scenarios": [
+   {
+    "name": "add-person",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "add",
+       "person": {
+        "rank": "р",
+        "lastName": "П4",
+        "firstName": "Н",
+        "patronymic": "О",
+        "subdivision": "Цех состава",
+        "supplyNorm": "44",
+        "orderEnroll": "1",
+        "orderExclude": "",
+        "certificate": "",
+        "height": null,
+        "neck": null,
+        "chest": null,
+        "headwear": "",
+        "footwear": "",
+        "clothingSize": ""
+       }
+      }
+     ]
+    }
+   },
+   {
+    "name": "norm-44",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "add",
+       "person": {
+        "rank": "р",
+        "lastName": "П4",
+        "firstName": "Н",
+        "patronymic": "О",
+        "subdivision": "Цех состава",
+        "supplyNorm": "99",
+        "orderEnroll": "1",
+        "orderExclude": "",
+        "certificate": "",
+        "height": null,
+        "neck": null,
+        "chest": null,
+        "headwear": "",
+        "footwear": "",
+        "clothingSize": ""
+       }
+      }
+     ]
+    }
+   },
+   {
+    "name": "edit-person",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "update",
+       "personKey": "p2",
+       "person": {
+        "rank": "р",
+        "lastName": "П2",
+        "firstName": "Н",
+        "patronymic": "О",
+        "subdivision": "Цех состава",
+        "supplyNorm": "44",
+        "orderEnroll": "1",
+        "orderExclude": "",
+        "certificate": "",
+        "height": null,
+        "neck": null,
+        "chest": null,
+        "headwear": "",
+        "footwear": "",
+        "clothingSize": "48"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "name": "status-person",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "status",
+       "personKey": "p2",
+       "status": "excluded",
+       "orderExclude": "1"
+      },
+      {
+       "op": "status",
+       "personKey": "p2",
+       "status": "active",
+       "orderExclude": ""
+      }
+     ]
+    }
+   },
+   {
+    "name": "archive-free",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "archive",
+       "personKey": "p2"
+      }
+     ]
+    }
+   },
+   {
+    "name": "archive-held",
+    "expect": "ARCHIVE",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "archive",
+       "personKey": "p1"
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-person",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-Ч",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000701",
+         "qty": 2
+        },
+        {
+         "fullCode": "4400000701",
+         "qty": 4
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-unit",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "post",
+       "unitName": "Цех состава",
+       "docName": "Д-БЕЗ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000701",
+         "qty": 6
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-serial",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-СНВ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000704",
+         "sn": "СН-НОВ"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-order",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-НР",
+       "docDate": "2024-06-01",
+       "workOrderNo": "НР-ЛС",
+       "lines": [
+        {
+         "fullCode": "4400000706",
+         "qty": 2
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-short",
+    "expect": "SHORT",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-МАЛО",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000702",
+         "qty": 1
+        },
+        {
+         "fullCode": "4400000705",
+         "qty": 4
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "issue-missing",
+    "expect": "MISSING",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-НЕТ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000702",
+         "qty": 1
+        },
+        {
+         "fullCode": "4400000704",
+         "sn": "СН-НЕТ"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "return-over",
+    "expect": "OVER",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "return",
+       "personKey": "p1",
+       "docName": "Д-СДА",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000702",
+         "qty": 3
+        },
+        {
+         "fullCode": "4400000702",
+         "qty": 3
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "return-ok",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "return",
+       "personKey": "p1",
+       "docName": "Д-СДА",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000702",
+         "qty": 1
+        },
+        {
+         "fullCode": "4400000702",
+         "qty": 2
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "return-serial",
+    "expect": "OK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "return",
+       "personKey": "p1",
+       "docName": "Д-ГОД",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000703",
+         "sn": "СН-ГОД"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "return-missing",
+    "expect": "NOTHELD",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "return",
+       "personKey": "p1",
+       "docName": "Д-ЧУЖ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000703",
+         "sn": "СН-ЧУЖ"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "return-dup",
+    "expect": "DUP",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "return",
+       "personKey": "p1",
+       "docName": "Д-ПОВ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000703",
+         "sn": "СН-ГОД"
+        },
+        {
+         "fullCode": "4400000703",
+         "sn": "СН-ГОД"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "return-stock",
+    "expect": "ONSTOCK",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "return",
+       "personKey": "p1",
+       "docName": "Д-СКЛ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000703",
+         "sn": "СН-СКЛ"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-doc",
+    "expect": "DOC",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issueCard",
+       "personKey": "p1",
+       "docName": "",
+       "lines": [
+        {
+         "fullCode": "4400000701",
+         "qty": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-issue",
+    "expect": "EMPTY",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issueCard",
+       "personKey": "p1",
+       "docName": "Д-ПУСТО",
+       "lines": []
+      }
+     ]
+    }
+   },
+   {
+    "name": "loose-unit",
+    "expect": "UNIT",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "issueCard",
+       "personKey": "p3",
+       "docName": "Д-ВНЕ",
+       "lines": [
+        {
+         "fullCode": "4400000701",
+         "qty": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "empty-fields",
+    "expect": "REQUIRED",
+    "python": true,
+    "command": {
+     "role": "учёт",
+     "steps": [
+      {
+       "op": "add",
+       "person": {
+        "rank": "",
+        "lastName": "",
+        "firstName": "",
+        "patronymic": "",
+        "subdivision": "",
+        "supplyNorm": "44",
+        "orderEnroll": "",
+        "orderExclude": "",
+        "certificate": "",
+        "height": null,
+        "neck": null,
+        "chest": null,
+        "headwear": "",
+        "footwear": "",
+        "clothingSize": ""
+       }
+      }
+     ]
+    }
+   },
+   {
+    "name": "viewer-person",
+    "expect": "DENIED",
+    "python": true,
+    "command": {
+     "role": "просмотр",
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-РОЛЬ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000701",
+         "qty": 1
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "name": "nosession-person",
+    "expect": "DENIED",
+    "python": false,
+    "command": {
+     "role": null,
+     "steps": [
+      {
+       "op": "issue",
+       "personKey": "p1",
+       "unitName": "Цех состава",
+       "docName": "Д-РОЛЬ",
+       "docDate": "2024-06-01",
+       "lines": [
+        {
+         "fullCode": "4400000701",
+         "qty": 1
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

@@ -174,13 +174,16 @@ export function setSupplyNorm(
 ): void {
   const norm = normalizeSupplyNorm(supplyNorm);
   const zone = normalizeClimate(climate);
+  // Срок носки хранится дробным числом: целое значение приводится к дробному,
+  // как в прежней программе.
+  const wear = wearYears == null ? null : Number(wearYears);
   runWrite(db, () => {
     db.prepare(
       `INSERT INTO supply_norms (supply_norm, item_id, climate, quantity, wear_years)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(supply_norm, item_id, climate)
        DO UPDATE SET quantity = excluded.quantity, wear_years = excluded.wear_years`,
-    ).run(norm, itemId, zone, Math.trunc(quantity), wearYears);
+    ).run(norm, itemId, zone, Math.trunc(quantity), wear);
   });
 }
 

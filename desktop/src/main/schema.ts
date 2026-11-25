@@ -287,14 +287,15 @@ function ensureKnownColumns(db: Database.Database): void {
   // Выдача личному составу: заводской номер.
   ensureColumn(db, "person_issues", "factory_sn", "factory_sn TEXT");
 
+  // Категория номенклатуры. Идёт до архива: порядок колонок в таблице
+  // совпадает с прежней программой, и снимки состояния остаются сравнимыми.
+  ensureColumn(db, "items", "category", "category TEXT NOT NULL DEFAULT 'лётное снаряжение'");
+
   // Архив вместо стирания истории и имя учётной записи в аудите.
   ensureColumn(db, "items", "archived", "archived INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "variants", "archived", "archived INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "personnel", "archived", "archived INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "audit_log", "actor", "actor TEXT NOT NULL DEFAULT ''");
-
-  // Категория номенклатуры.
-  ensureColumn(db, "items", "category", "category TEXT NOT NULL DEFAULT 'лётное снаряжение'");
 
   // Пользователи: ключ входа и привязка Telegram.
   ensureColumn(db, "users", "login_key", "login_key TEXT NOT NULL DEFAULT ''");
