@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createColumnHelper } from "@tanstack/react-table";
+import type { RowSelectionState } from "@tanstack/table-core";
+import { FileText, MoreHorizontal, Search, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { DatePicker } from "@/components/ui/date-picker";
 import {
   Dialog,
   DialogContent,
@@ -17,9 +19,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { CardRow, HoldingRow, PersonInput, PersonListRow, UnitOption, VariantHit } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
@@ -99,7 +104,13 @@ function personField(
   );
 }
 
-export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
+export function PersonnelPage({
+  canWrite,
+  onHeaderActions,
+}: {
+  canWrite: boolean;
+  onHeaderActions: (actions: ReactNode) => void;
+}) {
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<PersonListRow[]>([]);
   const [selected, setSelected] = useState<PersonListRow | null>(null);
@@ -114,9 +125,8 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
   const [issueOpen, setIssueOpen] = useState(false);
   const [returnOpen, setReturnOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
-  const [pickOpen, setPickOpen] = useState(false);
-  const [pickRows, setPickRows] = useState<PersonListRow[]>([]);
-  const [picked, setPicked] = useState<number[]>([]);
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const picked = Object.keys(rowSelection).filter((id) => rowSelection[id]).map(Number);
   const [hits, setHits] = useState<VariantHit[]>([]);
   const [holdings, setHoldings] = useState<HoldingRow[]>([]);
   const [history, setHistory] = useState<CardRow[]>([]);
@@ -150,6 +160,70 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
     });
   }, []);
 
+  useEffect(() => {
+    onHeaderActions(
+      <div className="ml-auto flex items-center gap-2">
+        {canWrite ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon"
+                disabled={importing}
+                aria-busy={importing}
+                aria-label={importing ? "Загружаю личный состав" : "Импорт личного состава из Excel"}
+                onClick={() => void importPeople()}
+              >
+                {importing ? <Spinner /> : <Upload aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{importing ? "Загружаю личный состав" : "Импорт личного состава из Excel"}</TooltipContent>
+          </Tooltip>
+        ) : null}
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="icon" aria-label="Экспорт карточек в PDF">
+                  <FileText aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent>Экспорт карточек в PDF</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onClick={() => {
+                if (!selected) {
+                  setDone("");
+                  setError("Выберите человека в списке.");
+                  return;
+                }
+                void exportCards("ids", [selected.id], `Карточка_${selected.lastName}.pdf`);
+              }}
+            >
+              Текущая карточка
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                if (picked.length === 0) {
+                  setDone("");
+                  setError("Выберите хотя бы одну карточку.");
+                  return;
+                }
+                void exportCards("ids", picked, "Карточки_учёта.pdf");
+              }}
+            >
+              Выбранные карточки…
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void exportCards("all", [], "Карточки_учёта_все.pdf")}>Все карточки</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    return () => onHeaderActions(null);
+  }, [canWrite, importing, onHeaderActions, rowSelection, selected]);
+
   async function savePerson() {
     if (!form) {
       return;
@@ -164,8 +238,8 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
     await reload();
   }
 
-  function openIssue() {
-    if (!selected) {
+  function openIssue(person = selected) {
+    if (!person) {
       setError("Выберите человека.");
       return;
     }
@@ -175,12 +249,12 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
     setIssueOpen(true);
   }
 
-  async function openReturn() {
-    if (!selected) {
+  async function openReturn(person = selected) {
+    if (!person) {
       setError("Выберите человека.");
       return;
     }
-    const result = await window.lto.personHoldings(selected.id);
+    const result = await window.lto.personHoldings(person.id);
     if (!result.ok) {
       setError(result.message);
       return;
@@ -191,12 +265,12 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
     setReturnOpen(true);
   }
 
-  async function openCard() {
-    if (!selected) {
+  async function openCard(person = selected) {
+    if (!person) {
       setError("Выберите человека.");
       return;
     }
-    const [held, card] = await Promise.all([window.lto.personHoldings(selected.id), window.lto.personCard(selected.id)]);
+    const [held, card] = await Promise.all([window.lto.personHoldings(person.id), window.lto.personCard(person.id)]);
     if (!held.ok) {
       setError(held.message);
       return;
@@ -380,6 +454,62 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
     }
   }
 
+  function renderRowActions(row: PersonListRow) {
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="rowAction"
+            size="icon-sm"
+            aria-label={`Действия: ${fio(row)}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setSelected(row);
+            }}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {canWrite ? (
+            <DropdownMenuItem
+              onClick={() => {
+                void window.lto.getPerson(row.id).then((result) => {
+                  if (!result.ok || !result.person) {
+                    setError(result.ok ? "Выберите человека." : result.message);
+                    return;
+                  }
+                  const { id: _id, status: _status, ...person } = result.person;
+                  setForm({ id: row.id, person, extraUnit: person.subdivision });
+                });
+              }}
+            >
+              Редактировать
+            </DropdownMenuItem>
+          ) : null}
+          {canWrite ? (
+            <DropdownMenuItem
+              onClick={() => {
+                if (row.status === "active") {
+                  setExcludeOrder("");
+                } else {
+                  setConfirmReturn(true);
+                }
+              }}
+            >
+              {row.status === "excluded" ? "Вернуть в список" : "Исключить"}
+            </DropdownMenuItem>
+          ) : null}
+          {canWrite ? <DropdownMenuItem onClick={() => setConfirmArchive(true)}>В архив</DropdownMenuItem> : null}
+          {canWrite ? <DropdownMenuItem onClick={() => openIssue(row)}>Выдать</DropdownMenuItem> : null}
+          {canWrite ? <DropdownMenuItem onClick={() => void openReturn(row)}>Принять сдачу</DropdownMenuItem> : null}
+          <DropdownMenuItem onClick={() => void openCard(row)}>Карточка</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
   const unitNames = form
     ? [...units.map((unit) => unit.name), ...(form.extraUnit && !units.some((unit) => unit.name === form.extraUnit) ? [form.extraUnit] : [])]
     : [];
@@ -388,9 +518,13 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
     <section className="page">
       <Notice tone="ok" text={done} />
       <Notice tone="bad" text={error} />
-      <div className="toolbar">
-        <Field label="Поиск">
-          <Input
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+        <InputGroup>
+          <InputGroupAddon align="inline-start">
+            <Search aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
+            aria-label="Поиск"
             placeholder="По фамилии, званию, подразделению…"
             value={search}
             onChange={(event) => {
@@ -398,109 +532,8 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
               void reload(event.target.value);
             }}
           />
-        </Field>
+        </InputGroup>
         {canWrite ? <Button onClick={() => setForm({ id: null, person: { ...EMPTY }, extraUnit: "" })}>Добавить</Button> : null}
-        {canWrite ? (
-          <Button
-            variant="outline"
-            disabled={selected == null}
-            onClick={() => {
-              if (!selected) {
-                setError("Выберите человека.");
-                return;
-              }
-              void window.lto.getPerson(selected.id).then((result) => {
-                if (!result.ok || !result.person) {
-                  setError(result.ok ? "Выберите человека." : result.message);
-                  return;
-                }
-                const { id: _id, status: _status, ...person } = result.person;
-                setForm({ id: selected.id, person, extraUnit: person.subdivision });
-              });
-            }}
-          >
-            Редактировать
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button
-            variant="outline"
-            disabled={selected == null}
-            onClick={() => {
-              if (!selected) {
-                setError("Выберите человека.");
-                return;
-              }
-              if (selected.status === "active") {
-                setExcludeOrder("");
-              } else {
-                setConfirmReturn(true);
-              }
-            }}
-          >
-            {selected?.status === "excluded" ? "Вернуть в список" : "Исключить"}
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={selected == null} onClick={() => (selected ? setConfirmArchive(true) : setError("Выберите человека."))}>
-            В архив
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={importing} aria-busy={importing} onClick={() => void importPeople()}>
-            {importing ? <Spinner /> : null}
-            {importing ? "Загружаю..." : "Загрузить из Excel"}
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button disabled={selected == null} onClick={openIssue}>
-            Выдать
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={selected == null} onClick={() => void openReturn()}>
-            Принять сдачу
-          </Button>
-        ) : null}
-        <Button variant="outline" disabled={selected == null} onClick={() => void openCard()}>
-          Карточка
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline">Экспорт карточек в PDF</Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuItem
-              onClick={() => {
-                if (!selected) {
-                  setDone("");
-                  setError("Выберите человека в списке.");
-                  return;
-                }
-                void exportCards("ids", [selected.id], `Карточка_${selected.lastName}.pdf`);
-              }}
-            >
-              Текущая карточка
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => {
-                void window.lto.listPersonnel("", true).then((result) => {
-                  if (!result.ok) {
-                    setDone("");
-                    setError(result.message);
-                    return;
-                  }
-                  setPickRows(result.rows);
-                  setPicked([]);
-                  setPickOpen(true);
-                });
-              }}
-            >
-              Выбранные карточки…
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void exportCards("all", [], "Карточки_учёта_все.pdf")}>Все карточки</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
       </div>
       <div className="table-wrap">
         <DataTable
@@ -508,16 +541,28 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
           data={rows}
           getRowId={(row) => String(row.id)}
           getRowLabel={fio}
+          rowActionLabel="Действия"
+          rowActionDivider={false}
+          renderRowAction={renderRowActions}
+          rowSelection={rowSelection}
+          onRowSelectionChange={setRowSelection}
           isRowSelected={(row) => selected?.id === row.id}
           onRowClick={setSelected}
           emptyText=""
         />
       </div>
-      <Dialog open={form != null} onOpenChange={(open) => !open && setForm(null)}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{form?.id == null ? "Добавить в личный состав" : "Редактировать"}</DialogTitle>
-          </DialogHeader>
+      <aside
+        id="personnel-form"
+        className={form ? "conduct-requisites conduct-requisites-open" : "conduct-requisites"}
+        aria-label={form?.id == null ? "Добавить в личный состав" : "Редактировать"}
+        aria-hidden={!form}
+        inert={!form}
+      >
+        <div className="border-b pb-4">
+          <h2 className="text-base font-semibold">{form?.id == null ? "Добавить в личный состав" : "Редактировать"}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Заполните сведения о человеке и норму снабжения.</p>
+        </div>
+        <ScrollArea className="min-h-0 flex-1 py-4 pr-1">
           <div className="dialog-form">
             <Field label="Воинское звание">{personField(form, "rank", setForm)}</Field>
             <Field label="Фамилия">{personField(form, "lastName", setForm)}</Field>
@@ -577,14 +622,14 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
             <Field label="Обувь">{personField(form, "footwear", setForm)}</Field>
             <Field label="Размер одежды">{personField(form, "clothingSize", setForm)}</Field>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setForm(null)}>
-              Отмена
-            </Button>
-            <Button onClick={() => void savePerson()}>Сохранить</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        </ScrollArea>
+        <div className="flex shrink-0 justify-end gap-2 border-t pt-4">
+          <Button variant="outline" onClick={() => setForm(null)}>
+            Отмена
+          </Button>
+          <Button onClick={() => void savePerson()}>Сохранить</Button>
+        </div>
+      </aside>
       <Dialog open={excludeOrder != null} onOpenChange={(open) => !open && setExcludeOrder(null)}>
         <DialogContent>
           <DialogHeader>
@@ -668,7 +713,6 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
           <DialogHeader>
             <DialogTitle>{issueOpen ? "Выдать" : "Принять сдачу"}</DialogTitle>
           </DialogHeader>
-          <Notice tone="bad" text={error} />
           {issueOpen ? (
             <Field label="Поиск">
               <Input
@@ -708,7 +752,7 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
             <Input disabled={movePending !== null} value={docName} onChange={(event) => setDocName(event.target.value)} />
           </Field>
           <Field label="Дата документа">
-            <Input disabled={movePending !== null} type="date" value={docDate} onChange={(event) => setDocDate(event.target.value)} />
+            <DatePicker disabled={movePending !== null} value={docDate} onChange={setDocDate} />
           </Field>
           <DialogFooter>
             <Button
@@ -762,55 +806,6 @@ export function PersonnelPage({ canWrite }: { canWrite: boolean }) {
               }}
             >
               Добавить в выдачу
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={pickOpen} onOpenChange={setPickOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Выберите карточки для экспорта</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col gap-2">
-            {pickRows.map((person) => {
-              const label = `${person.rank} ${fio(person)}`.trim() + (person.status === "excluded" ? "  (исключён)" : "");
-              const id = `card-${person.id}`;
-              return (
-                <div key={person.id} className="flex items-center gap-2">
-                  <Checkbox
-                    id={id}
-                    checked={picked.includes(person.id)}
-                    onCheckedChange={(checked) =>
-                      setPicked((current) => (checked === true ? [...current, person.id] : current.filter((item) => item !== person.id)))
-                    }
-                  />
-                  <Label htmlFor={id}>{label}</Label>
-                </div>
-              );
-            })}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPicked(pickRows.map((person) => person.id))}>
-              Выбрать все
-            </Button>
-            <Button variant="outline" onClick={() => setPicked([])}>
-              Снять выбор
-            </Button>
-            <Button variant="outline" onClick={() => setPickOpen(false)}>
-              Отмена
-            </Button>
-            <Button
-              onClick={() => {
-                if (picked.length === 0) {
-                  setDone("");
-                  setError("Выберите хотя бы одну карточку.");
-                  return;
-                }
-                setPickOpen(false);
-                void exportCards("ids", picked, "Карточки_учёта.pdf");
-              }}
-            >
-              Экспорт
             </Button>
           </DialogFooter>
         </DialogContent>

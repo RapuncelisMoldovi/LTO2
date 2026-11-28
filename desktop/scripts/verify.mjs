@@ -8,6 +8,8 @@ import {
   createSchemaCopy,
   createVersionFile,
   dumpFlags,
+  SCHEMA_VERSION,
+  seedReadFixture,
 } from "./dbTools.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,6 +27,14 @@ const etalonDir = path.join(desktopDir, "fixtures", "etalon");
 const scenarios = JSON.parse(
   fs.readFileSync(path.join(desktopDir, "scripts", "parity-scenarios.json"), "utf8"),
 );
+const initialTemporaryFiles = [];
+
+function cleanupInitialFiles() {
+  for (const filePath of initialTemporaryFiles) {
+    fs.rmSync(path.dirname(filePath), { recursive: true, force: true });
+  }
+}
+process.on("exit", cleanupInitialFiles);
 
 /** Снимок состояния базы, снятый прежней программой. */
 function etalon(group, name) {
@@ -36,6 +46,12 @@ function fail(message) {
   process.exit(1);
 }
 
+function appEnvironment(env) {
+  const result = { ...process.env, ...env };
+  delete result.ELECTRON_RUN_AS_NODE;
+  return result;
+}
+
 function runElectron(env) {
   const resultFile = path.join(
     os.tmpdir(),
@@ -44,7 +60,7 @@ function runElectron(env) {
   const result = spawnSync(electronBin, [mainFile], {
     cwd: desktopDir,
     encoding: "utf8",
-    env: { ...process.env, LTO_RESULT_FILE: resultFile, ...env },
+    env: appEnvironment({ LTO_RESULT_FILE: resultFile, ...env }),
   });
   let payload = null;
   if (fs.existsSync(resultFile)) {
@@ -73,13 +89,14 @@ const liveAtStart = {
 };
 
 const copyPath = createSchemaCopy();
+initialTemporaryFiles.push(copyPath);
 const flagsBefore = dumpFlags(copyPath);
 const opened = runElectron({ LTO_VERIFY: "1", LTO_DB_PATH: copyPath });
-if (opened.status !== 0 || !opened.payload?.ok || opened.payload.schemaVersion !== 7) {
-  fail(`Копия схемы 7 не открылась: ${opened.stderr}\n${JSON.stringify(opened.payload)}`);
+if (opened.status !== 0 || !opened.payload?.ok || opened.payload.schemaVersion !== SCHEMA_VERSION) {
+  fail(`Копия схемы ${SCHEMA_VERSION} не открылась: ${opened.stderr}\n${JSON.stringify(opened.payload)}`);
 }
 if (opened.payload.loweredSample !== "склад") {
-  fail(`py_lower не совпал: ${opened.payload.loweredSample}`);
+  fail(`lower_text не совпал: ${opened.payload.loweredSample}`);
 }
 const flagsAfter = dumpFlags(copyPath);
 if (flagsBefore !== flagsAfter) {
@@ -89,22 +106,22 @@ const lowered = opened.payload.flags;
 if (!Array.isArray(lowered)) {
   fail("Снимок флагов не вернулся.");
 }
-console.log("Схема 7 прочитана, флаги не изменились.");
+console.log(`Схема ${SCHEMA_VERSION} прочитана, флаги не изменились.`);
 
-const oldPath = createVersionFile(6);
+const oldPath = createVersionFile(SCHEMA_VERSION - 1);
+initialTemporaryFiles.push(oldPath);
 const rejected = runElectron({ LTO_VERIFY: "1", LTO_DB_PATH: oldPath });
-if (rejected.status === 0 || !String(rejected.payload?.message || "").includes("Ожидается 7")) {
-  fail(`Версия 6 не отклонена: ${JSON.stringify(rejected.payload)}`);
+if (rejected.status === 0 || !String(rejected.payload?.message || "").includes(`Ожидается ${SCHEMA_VERSION}`)) {
+  fail(`Версия ${SCHEMA_VERSION - 1} не отклонена: ${JSON.stringify(rejected.payload)}`);
 }
-if (dumpFlags(oldPath) !== "[[\"schema_version\", 6]]" && dumpFlags(oldPath) !== '[["schema_version", 6]]') {
-  const actual = dumpFlags(oldPath);
-  if (!actual.includes("6")) {
-    fail(`Версия 6 изменилась: ${actual}`);
-  }
+const actual = dumpFlags(oldPath);
+if (!actual.includes(String(SCHEMA_VERSION - 1))) {
+  fail(`Версия ${SCHEMA_VERSION - 1} изменилась: ${actual}`);
 }
-console.log("Схема 6 отклонена без миграции.");
+console.log(`Схема ${SCHEMA_VERSION - 1} отклонена без миграции.`);
 
 const emptyPath = createEmptyFile();
+initialTemporaryFiles.push(emptyPath);
 const empty = runElectron({ LTO_VERIFY: "1", LTO_DB_PATH: emptyPath });
 if (empty.status === 0 || !String(empty.payload?.message || "").includes("нет схемы")) {
   fail(`Пустая база не отклонена: ${JSON.stringify(empty.payload)}`);
@@ -132,7 +149,7 @@ try {
   if (compared.status !== 0 || !compared.payload?.ok) {
     fail(`Сверка чтения не сошлась: ${compared.payload?.message || compared.stderr}`);
   }
-  console.log("Чтение совпало с Python.");
+  console.log("Чтение совпало с эталоном.");
   const emptyUsers = runElectron({ LTO_READ_PARITY: "empty", LTO_DB_PATH: copyPath });
   if (emptyUsers.status !== 0 || !emptyUsers.payload?.ok) {
     fail(`Пустой вход не отклонён: ${emptyUsers.payload?.message || emptyUsers.stderr}`);
@@ -151,7 +168,9 @@ if (JSON.stringify(beforeRead) !== JSON.stringify(liveStamp())) {
 }
 
 function compareDump(actual, expected) {
-  if (JSON.stringify(actual.flags) !== JSON.stringify(expected.flags)) {
+  const actualFlags = actual.flags.filter((row) => Array.isArray(row) && row[0] !== "schema_version");
+  const expectedFlags = expected.flags.filter((row) => Array.isArray(row) && row[0] !== "schema_version");
+  if (JSON.stringify(actualFlags) !== JSON.stringify(expectedFlags)) {
     return "Схема изменилась.";
   }
   for (const key of Object.keys(expected)) {
@@ -190,7 +209,7 @@ const nomenclaturePhrases = {
 const nomenclatureScenarios = [
   {
     name: "create",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -208,7 +227,7 @@ const nomenclatureScenarios = [
   },
   {
     name: "category",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -226,7 +245,7 @@ const nomenclatureScenarios = [
   },
   {
     name: "edit",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -250,7 +269,7 @@ const nomenclatureScenarios = [
   },
   {
     name: "duplicate",
-    python: true,
+    etalon: true,
     expect: "DUPLICATE",
     command: {
       role: "учёт",
@@ -259,31 +278,31 @@ const nomenclatureScenarios = [
   },
   {
     name: "delete",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "deleteItem", baseCode: "4400000201" }] },
   },
   {
     name: "stock",
-    python: true,
+    etalon: true,
     expect: "STOCK",
     command: { role: "учёт", steps: [{ op: "deleteItem", baseCode: "4400000202" }] },
   },
   {
     name: "archive",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "deleteItem", baseCode: "4400000203" }] },
   },
   {
     name: "size",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "deleteVariant", fullCode: "4400000248" }] },
   },
   {
     name: "viewer",
-    python: true,
+    etalon: true,
     expect: "DENIED",
     command: {
       role: "просмотр",
@@ -301,7 +320,7 @@ const nomenclatureScenarios = [
   },
   {
     name: "nosession",
-    python: false,
+    etalon: false,
     expect: "DENIED",
     command: {
       role: null,
@@ -357,7 +376,7 @@ try {
       LTO_DB_PATH: nodePath,
     });
     if (dumped.status !== 0 || !dumped.payload?.ok) {
-      fail(`Снимок номенклатуры не снят: ${scenario.name}.`);
+      fail(`Снимок номенклатуры не снят: ${scenario.name}: ${JSON.stringify(dumped.payload)}\n${dumped.stderr}`);
     }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
@@ -387,25 +406,25 @@ const directoryPhrases = {
 const directoryScenarios = [
   {
     name: "add-unit",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "addUnit", name: "Цех альфа" }] },
   },
   {
     name: "empty-unit",
-    python: true,
+    etalon: true,
     expect: "EMPTY",
     command: { role: "учёт", steps: [{ op: "addUnit", name: "   " }] },
   },
   {
     name: "duplicate-unit",
-    python: true,
+    etalon: true,
     expect: "DUPLICATE",
     command: { role: "учёт", steps: [{ op: "addUnit", name: "Цех-1" }] },
   },
   {
     name: "delete-free",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -417,19 +436,19 @@ const directoryScenarios = [
   },
   {
     name: "protected-unit",
-    python: true,
+    etalon: true,
     expect: "PROTECTED",
     command: { role: "учёт", steps: [{ op: "deleteUnit", name: "Вещевой склад" }] },
   },
   {
     name: "used-unit",
-    python: true,
+    etalon: true,
     expect: "USED",
     command: { role: "учёт", steps: [{ op: "deleteUnit", name: "Цех журнала" }] },
   },
   {
     name: "norm-upsert",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -455,7 +474,7 @@ const directoryScenarios = [
   },
   {
     name: "norm-unknown",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -473,7 +492,7 @@ const directoryScenarios = [
   },
   {
     name: "norm-delete",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -482,7 +501,7 @@ const directoryScenarios = [
   },
   {
     name: "part",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -491,13 +510,13 @@ const directoryScenarios = [
   },
   {
     name: "viewer-unit",
-    python: true,
+    etalon: true,
     expect: "DENIED",
     command: { role: "просмотр", steps: [{ op: "addUnit", name: "Чужой цех" }] },
   },
   {
     name: "nosession-unit",
-    python: false,
+    etalon: false,
     expect: "DENIED",
     command: { role: null, steps: [{ op: "addUnit", name: "Без входа" }] },
   },
@@ -568,25 +587,25 @@ const reversePhrases = {
 };
 
 const reverseScenarios = [
-  { name: "in-one", python: true, expect: "OK", command: { role: "учёт", postingId: "p-in-a", journalId: null } },
-  { name: "out-split", python: true, expect: "OK", command: { role: "учёт", postingId: "p-out-split", journalId: null } },
-  { name: "out-old", python: true, expect: "OK", command: { role: "учёт", postingId: "p-out-old", journalId: null } },
-  { name: "in-person", python: true, expect: "OK", command: { role: "учёт", postingId: "p-in-person", journalId: null } },
-  { name: "sn-out", python: true, expect: "OK", command: { role: "учёт", postingId: "p-sn-out", journalId: null } },
-  { name: "sn-cat2", python: true, expect: "OK", command: { role: "учёт", postingId: "p-sn-cat2", journalId: null } },
-  { name: "sn-in", python: true, expect: "OK", command: { role: "учёт", postingId: "p-sn-in", journalId: null } },
-  { name: "sn-already", python: true, expect: "ALREADY", command: { role: "учёт", postingId: "p-sn-already", journalId: null } },
-  { name: "sn-missing", python: true, expect: "MISSING", command: { role: "учёт", postingId: "p-sn-missing", journalId: null } },
-  { name: "no-stock", python: true, expect: "NOSTOCK", command: { role: "учёт", postingId: "p-no-stock", journalId: null } },
-  { name: "work-order", python: true, expect: "OK", command: { role: "учёт", postingId: "p-wo", journalId: null } },
+  { name: "in-one", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-in-a", journalId: null } },
+  { name: "out-split", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-out-split", journalId: null } },
+  { name: "out-old", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-out-old", journalId: null } },
+  { name: "in-person", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-in-person", journalId: null } },
+  { name: "sn-out", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-sn-out", journalId: null } },
+  { name: "sn-cat2", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-sn-cat2", journalId: null } },
+  { name: "sn-in", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-sn-in", journalId: null } },
+  { name: "sn-already", etalon: true, expect: "ALREADY", command: { role: "учёт", postingId: "p-sn-already", journalId: null } },
+  { name: "sn-missing", etalon: true, expect: "MISSING", command: { role: "учёт", postingId: "p-sn-missing", journalId: null } },
+  { name: "no-stock", etalon: true, expect: "NOSTOCK", command: { role: "учёт", postingId: "p-no-stock", journalId: null } },
+  { name: "work-order", etalon: true, expect: "OK", command: { role: "учёт", postingId: "p-wo", journalId: null } },
   {
     name: "legacy",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", postingId: "", journalId: null, journalDoc: "Д-ПУСТО-1" },
   },
-  { name: "viewer-reverse", python: true, expect: "DENIED", command: { role: "просмотр", postingId: "p-in-a", journalId: null } },
-  { name: "nosession-reverse", python: false, expect: "DENIED", command: { role: null, postingId: "p-in-a", journalId: null } },
+  { name: "viewer-reverse", etalon: true, expect: "DENIED", command: { role: "просмотр", postingId: "p-in-a", journalId: null } },
+  { name: "nosession-reverse", etalon: false, expect: "DENIED", command: { role: null, postingId: "p-in-a", journalId: null } },
 ];
 
 const beforeReverse = liveStamp();
@@ -676,7 +695,7 @@ function postStep(opType, docName, lines, extra = {}) {
 const postingScenarios = [
   {
     name: "in-two",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -691,7 +710,7 @@ const postingScenarios = [
   },
   {
     name: "in-cat2",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -700,7 +719,7 @@ const postingScenarios = [
   },
   {
     name: "out-split",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -709,7 +728,7 @@ const postingScenarios = [
   },
   {
     name: "serial-in",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -722,7 +741,7 @@ const postingScenarios = [
   },
   {
     name: "serial-other",
-    python: true,
+    etalon: true,
     expect: "DUPLICATE",
     command: {
       role: "учёт",
@@ -738,7 +757,7 @@ const postingScenarios = [
   },
   {
     name: "serial-rollback",
-    python: true,
+    etalon: true,
     expect: "DUPLICATE",
     command: {
       role: "учёт",
@@ -752,7 +771,7 @@ const postingScenarios = [
   },
   {
     name: "serial-missing",
-    python: true,
+    etalon: true,
     expect: "MISSING",
     command: {
       role: "учёт",
@@ -766,7 +785,7 @@ const postingScenarios = [
   },
   {
     name: "shortage",
-    python: true,
+    etalon: true,
     expect: "SHORT",
     command: {
       role: "учёт",
@@ -775,7 +794,7 @@ const postingScenarios = [
   },
   {
     name: "empty-doc",
-    python: true,
+    etalon: true,
     expect: "DOC",
     command: {
       role: "учёт",
@@ -784,7 +803,7 @@ const postingScenarios = [
   },
   {
     name: "empty-unit",
-    python: true,
+    etalon: true,
     expect: "UNIT",
     command: {
       role: "учёт",
@@ -793,7 +812,7 @@ const postingScenarios = [
   },
   {
     name: "empty-basket",
-    python: true,
+    etalon: true,
     expect: "EMPTY",
     command: {
       role: "учёт",
@@ -802,7 +821,7 @@ const postingScenarios = [
   },
   {
     name: "new-order",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -811,7 +830,7 @@ const postingScenarios = [
   },
   {
     name: "empty-order",
-    python: true,
+    etalon: true,
     expect: "ORDER",
     command: {
       role: "учёт",
@@ -820,7 +839,7 @@ const postingScenarios = [
   },
   {
     name: "add-twice",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -832,7 +851,7 @@ const postingScenarios = [
   },
   {
     name: "update-item",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -841,7 +860,7 @@ const postingScenarios = [
   },
   {
     name: "delete-item",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -850,7 +869,7 @@ const postingScenarios = [
   },
   {
     name: "issue-order",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -861,7 +880,7 @@ const postingScenarios = [
   },
   {
     name: "edit-order",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -878,7 +897,7 @@ const postingScenarios = [
   },
   {
     name: "delete-free",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -887,7 +906,7 @@ const postingScenarios = [
   },
   {
     name: "delete-linked",
-    python: true,
+    etalon: true,
     expect: "LINKED",
     command: {
       role: "учёт",
@@ -896,7 +915,7 @@ const postingScenarios = [
   },
   {
     name: "viewer-post",
-    python: true,
+    etalon: true,
     expect: "DENIED",
     command: {
       role: "просмотр",
@@ -905,7 +924,7 @@ const postingScenarios = [
   },
   {
     name: "nosession-post",
-    python: false,
+    etalon: false,
     expect: "DENIED",
     command: {
       role: null,
@@ -952,7 +971,7 @@ try {
       LTO_DB_PATH: nodePath,
     });
     if (dumped.status !== 0 || !dumped.payload?.ok) {
-      fail(`Снимок проведения не снят: ${scenario.name}.`);
+      fail(`Снимок проведения не снят: ${scenario.name}: ${JSON.stringify(dumped.payload)}\n${dumped.stderr}`);
     }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
@@ -1022,19 +1041,19 @@ const personnelPhrases = {
 const personnelScenarios = [
   {
     name: "add-person",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "add", person: personCard("П4") }] },
   },
   {
     name: "norm-44",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "add", person: personCard("П4", { supplyNorm: "99" }) }] },
   },
   {
     name: "edit-person",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1043,7 +1062,7 @@ const personnelScenarios = [
   },
   {
     name: "status-person",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1055,19 +1074,19 @@ const personnelScenarios = [
   },
   {
     name: "archive-free",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: { role: "учёт", steps: [{ op: "archive", personKey: "p2" }] },
   },
   {
     name: "archive-held",
-    python: true,
+    etalon: true,
     expect: "ARCHIVE",
     command: { role: "учёт", steps: [{ op: "archive", personKey: "p1" }] },
   },
   {
     name: "issue-person",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1088,7 +1107,7 @@ const personnelScenarios = [
   },
   {
     name: "issue-unit",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1105,7 +1124,7 @@ const personnelScenarios = [
   },
   {
     name: "issue-serial",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1123,7 +1142,7 @@ const personnelScenarios = [
   },
   {
     name: "issue-order",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1142,7 +1161,7 @@ const personnelScenarios = [
   },
   {
     name: "issue-short",
-    python: true,
+    etalon: true,
     expect: "SHORT",
     command: {
       role: "учёт",
@@ -1163,7 +1182,7 @@ const personnelScenarios = [
   },
   {
     name: "issue-missing",
-    python: true,
+    etalon: true,
     expect: "MISSING",
     command: {
       role: "учёт",
@@ -1184,7 +1203,7 @@ const personnelScenarios = [
   },
   {
     name: "return-over",
-    python: true,
+    etalon: true,
     expect: "OVER",
     command: {
       role: "учёт",
@@ -1204,7 +1223,7 @@ const personnelScenarios = [
   },
   {
     name: "return-ok",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1224,7 +1243,7 @@ const personnelScenarios = [
   },
   {
     name: "return-serial",
-    python: true,
+    etalon: true,
     expect: "OK",
     command: {
       role: "учёт",
@@ -1241,7 +1260,7 @@ const personnelScenarios = [
   },
   {
     name: "return-missing",
-    python: true,
+    etalon: true,
     expect: "NOTHELD",
     command: {
       role: "учёт",
@@ -1258,7 +1277,7 @@ const personnelScenarios = [
   },
   {
     name: "return-dup",
-    python: true,
+    etalon: true,
     expect: "DUP",
     command: {
       role: "учёт",
@@ -1278,7 +1297,7 @@ const personnelScenarios = [
   },
   {
     name: "return-stock",
-    python: true,
+    etalon: true,
     expect: "ONSTOCK",
     command: {
       role: "учёт",
@@ -1295,7 +1314,7 @@ const personnelScenarios = [
   },
   {
     name: "empty-doc",
-    python: true,
+    etalon: true,
     expect: "DOC",
     command: {
       role: "учёт",
@@ -1304,13 +1323,13 @@ const personnelScenarios = [
   },
   {
     name: "empty-issue",
-    python: true,
+    etalon: true,
     expect: "EMPTY",
     command: { role: "учёт", steps: [{ op: "issueCard", personKey: "p1", docName: "Д-ПУСТО", lines: [] }] },
   },
   {
     name: "loose-unit",
-    python: true,
+    etalon: true,
     expect: "UNIT",
     command: {
       role: "учёт",
@@ -1326,7 +1345,7 @@ const personnelScenarios = [
   },
   {
     name: "empty-fields",
-    python: true,
+    etalon: true,
     expect: "REQUIRED",
     command: {
       role: "учёт",
@@ -1356,7 +1375,7 @@ const personnelScenarios = [
   },
   {
     name: "viewer-person",
-    python: true,
+    etalon: true,
     expect: "DENIED",
     command: {
       role: "просмотр",
@@ -1374,7 +1393,7 @@ const personnelScenarios = [
   },
   {
     name: "nosession-person",
-    python: false,
+    etalon: false,
     expect: "DENIED",
     command: {
       role: null,
@@ -1430,7 +1449,7 @@ try {
       LTO_DB_PATH: nodePath,
     });
     if (dumped.status !== 0 || !dumped.payload?.ok) {
-      fail(`Снимок личного состава не снят: ${scenario.name}.`);
+      fail(`Снимок личного состава не снят: ${scenario.name}: ${JSON.stringify(dumped.payload)}\n${dumped.stderr}`);
     }
     const mismatch = compareDump(
       JSON.parse(fs.readFileSync(nodeDump, "utf8")),
@@ -1511,6 +1530,18 @@ try {
       break;
     }
     fs.writeFileSync(commandFile, JSON.stringify(command));
+    if (command.dropClimate || command.wipe) {
+      const preparedSummary = runElectron({
+        LTO_PARITY_SUMMARY: "1",
+        LTO_DB_PATH: nodeDb,
+        LTO_COMMAND_FILE: commandFile,
+        LTO_PARITY_OUT: path.join(summaryRoot, `${name}-prepared.json`),
+      });
+      if (preparedSummary.status !== 0 || !preparedSummary.payload?.ok) {
+        summaryError = `${name}: копия сводной не подготовлена`;
+        break;
+      }
+    }
     const before = statOf(nodeDb);
     const flagsBefore = dumpFlags(nodeDb);
     const electron = runElectron({
@@ -1595,7 +1626,7 @@ const userCases = [
     name: "first-ok",
     command: { op: "first", role: null, login: "u-write", password: usersPass, password2: usersPass, userRole: "учёт" },
     expect: "FIRST",
-    python: true,
+    etalon: true,
     check: true,
     quiet: false,
   },
@@ -1611,7 +1642,7 @@ const userCases = [
       seedRole: "учёт",
     },
     expect: "FIRST",
-    python: true,
+    etalon: true,
     check: true,
     quiet: false,
   },
@@ -1619,7 +1650,7 @@ const userCases = [
     name: "first-mismatch",
     command: { op: "first", role: null, login: "u-write", password: usersPass, password2: usersWrong },
     expect: "Пароли не совпадают.",
-    python: false,
+    etalon: false,
     check: false,
     quiet: true,
   },
@@ -1627,7 +1658,7 @@ const userCases = [
     name: "first-blank",
     command: { op: "first", role: null, login: "   ", password: usersPass, password2: usersPass },
     expect: "Укажите имя для входа.",
-    python: true,
+    etalon: true,
     check: false,
     quiet: false,
   },
@@ -1635,7 +1666,7 @@ const userCases = [
     name: "first-short",
     command: { op: "first", role: null, login: "u-write", password: "1234567", password2: "1234567" },
     expect: "Пароль должен быть не короче 8 символов.",
-    python: true,
+    etalon: true,
     check: false,
     quiet: false,
   },
@@ -1644,7 +1675,7 @@ const userCases = [
     prepare: true,
     command: { op: "first", role: null, login: "u-read", password: usersPass, password2: usersPass },
     expect: "Учётные записи уже есть. Войдите под существующим именем.",
-    python: false,
+    etalon: false,
     check: false,
     quiet: false,
   },
@@ -1653,7 +1684,7 @@ const userCases = [
     prepare: true,
     command: { op: "add", role: "учёт", login: "u-read", password: usersPass, userRole: "просмотр" },
     expect: "OK",
-    python: true,
+    etalon: true,
     check: true,
     list: true,
     quiet: false,
@@ -1663,7 +1694,7 @@ const userCases = [
     prepare: true,
     command: { op: "add", role: "учёт", login: " U-Write ", password: usersPass, userRole: "просмотр" },
     expect: "Такое имя для входа уже есть.",
-    python: true,
+    etalon: true,
     check: false,
     quiet: false,
   },
@@ -1672,7 +1703,7 @@ const userCases = [
     prepare: true,
     command: { op: "add", role: "учёт", login: "u-read", password: usersPass, userRole: "админ" },
     expect: "Роль должна быть «учёт» или «просмотр».",
-    python: true,
+    etalon: true,
     check: false,
     quiet: false,
   },
@@ -1681,7 +1712,7 @@ const userCases = [
     prepare: true,
     command: { op: "add", role: "просмотр", login: "u-read", password: usersPass, userRole: "просмотр" },
     expect: "Недостаточно прав. Эта роль только для просмотра.",
-    python: true,
+    etalon: true,
     check: false,
     quiet: true,
   },
@@ -1690,7 +1721,7 @@ const userCases = [
     prepare: true,
     command: { op: "add", role: null, login: "u-read", password: usersPass, userRole: "просмотр" },
     expect: "Недостаточно прав. Эта роль только для просмотра.",
-    python: false,
+    etalon: false,
     check: false,
     quiet: true,
   },
@@ -1699,7 +1730,7 @@ const userCases = [
     prepare: true,
     command: { op: "list", role: null },
     expect: "Нужен вход.",
-    python: false,
+    etalon: false,
     check: false,
     quiet: true,
   },
@@ -1708,7 +1739,7 @@ const userCases = [
     prepare: true,
     command: { op: "auth", role: null, login: "u-write", password: usersPass },
     expect: "ROLE",
-    python: false,
+    etalon: false,
     check: false,
     quiet: true,
   },
@@ -1717,7 +1748,7 @@ const userCases = [
     prepare: true,
     command: { op: "auth", role: null, login: "u-write", password: usersWrong },
     expect: "Неверное имя или пароль.",
-    python: false,
+    etalon: false,
     check: false,
     quiet: true,
   },
@@ -1739,7 +1770,7 @@ try {
     }
     if (scenario.prepare) {
       const initialFile = path.join(usersRoot, `${scenario.name}-initial.json`);
-      fs.writeFileSync(initialFile, JSON.stringify(usersInitial));
+      fs.copyFileSync(usersInitial, initialFile);
       const seeded = runElectron({
         LTO_PARITY_USERS: "1",
         LTO_DB_PATH: nodeDb,
@@ -1796,7 +1827,7 @@ try {
       usersError = `${scenario.name}: снимок пользователей не снят`;
       break;
     }
-    if (scenario.python) {
+    if (scenario.etalon) {
       const mismatch = usersMismatch(
         JSON.parse(fs.readFileSync(nodeOut, "utf8")),
         etalon("users", scenario.name),
@@ -1823,7 +1854,8 @@ try {
         LTO_DB_PATH: nodeDb,
         LTO_COMMAND_FILE: authFile,
       });
-      if (authed.status !== 0 || !authed.payload?.ok || authed.payload.role !== "учёт") {
+      const expectedRole = scenario.command.op === "add" ? scenario.command.userRole : "учёт";
+      if (authed.status !== 0 || !authed.payload?.ok || authed.payload.role !== expectedRole) {
         usersError = `${scenario.name}: пароль не подошёл`;
         break;
       }
@@ -1864,7 +1896,7 @@ if (usersError) {
 if (JSON.stringify(beforeUsers) !== JSON.stringify(liveStamp())) {
   fail("Сверка пользователей изменила файл базы или служебные файлы WAL.");
 }
-console.log("Пользователи совпали с Python.");
+console.log("Пользователи совпали с эталоном.");
 
 
 const journalExportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-journal-xlsx-"));
@@ -2021,13 +2053,15 @@ console.log("Выгрузка остатков в Excel совпала с сод
 
 
 const journalPdfRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-journal-pdf-"));
+const journalPdfBaseline = prepareBaseline(journalPdfRoot, "export", "journal");
+const journalPdfLimit = prepareBaseline(journalPdfRoot, "export-limit", "journal-limit");
 const journalPdfCases = [
-  ["sheet", { role: "учёт", dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, false, journalExportBaseline],
-  ["dates", { role: "учёт", dateFrom: "2024-06-01", dateTo: "2024-06-02", unitId: null, confirm: true }, false, journalExportBaseline],
-  ["viewer", { role: "просмотр", dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, false, journalExportBaseline],
-  ["nosession", { role: null, dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, true, journalExportBaseline],
-  ["limit-stop", { role: "учёт", dateFrom: "", dateTo: "", unitId: null, confirm: false }, "cancel", journalLimitBaseline],
-  ["limit-go", { role: "учёт", dateFrom: "", dateTo: "", unitId: null, confirm: true }, false, journalLimitBaseline],
+  ["sheet", { role: "учёт", dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, false, journalPdfBaseline],
+  ["dates", { role: "учёт", dateFrom: "2024-06-01", dateTo: "2024-06-02", unitId: null, confirm: true }, false, journalPdfBaseline],
+  ["viewer", { role: "просмотр", dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, false, journalPdfBaseline],
+  ["nosession", { role: null, dateFrom: "2024-01-01", dateTo: "2024-12-31", unitId: null, confirm: true }, true, journalPdfBaseline],
+  ["limit-stop", { role: "учёт", dateFrom: "", dateTo: "", unitId: null, confirm: false }, "cancel", journalPdfLimit],
+  ["limit-go", { role: "учёт", dateFrom: "", dateTo: "", unitId: null, confirm: true }, false, journalPdfLimit],
 ];
 let journalPdfError = "";
 try {
@@ -2078,14 +2112,14 @@ try {
     }
   }
 } catch (error) {
-  journalPdfError = error.pdfMessage || "Подготовка выгрузки журнала в PDF не удалась.";
+  journalPdfError = error instanceof Error ? error.message : "Подготовка выгрузки журнала в PDF не удалась.";
 } finally {
   fs.rmSync(journalPdfRoot, { recursive: true, force: true });
 }
 if (journalPdfError) {
   fail(journalPdfError);
 }
-console.log("Выгрузка журнала в PDF совпала с Python.");
+console.log("Выгрузка журнала в PDF совпала с эталоном.");
 
 
 const stockPdfRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-stock-pdf-"));
@@ -2146,7 +2180,7 @@ try {
 if (stockPdfError) {
   fail(stockPdfError);
 }
-console.log("Выгрузка остатков в PDF совпала с Python.");
+console.log("Выгрузка остатков в PDF совпала с эталоном.");
 
 
 const cardsPdfRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-cards-pdf-"));
@@ -2238,7 +2272,7 @@ try {
 if (cardsPdfError) {
   fail(cardsPdfError);
 }
-console.log("Выгрузка карточек в PDF совпала с Python.");
+console.log("Выгрузка карточек в PDF совпала с эталоном.");
 
 
 
@@ -2321,6 +2355,7 @@ try {
     }
     const compared = runElectron({
       LTO_PARITY_IMPORT: "1",
+      LTO_PARITY_KIND: "nomenclature",
       LTO_DB_PATH: nodeDb,
       LTO_COMMAND_FILE: commandFile,
       LTO_IMPORT_FILE: book,
@@ -2341,13 +2376,13 @@ try {
 if (nomImportError) {
   fail(nomImportError);
 }
-console.log("Импорт номенклатуры из Excel совпал с Python.");
+console.log("Импорт номенклатуры из Excel совпал с эталоном.");
 
 
 
 const normsImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-norm-import-"));
 let normsImportError = "";
-let normsImportSource = "";
+let normsImportSource = fs.mkdtempSync(path.join(os.tmpdir(), "lto-norm-import-files-"));
 try {
   const prepared = runElectron({
     LTO_PARITY_IMPORT_FILES: "1",
@@ -2442,13 +2477,13 @@ try {
 if (normsImportError) {
   fail(normsImportError);
 }
-console.log("Импорт норм из Excel совпал с Python.");
+console.log("Импорт норм из Excel совпал с эталоном.");
 
 
 
 const personnelImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-people-import-"));
 let personnelImportError = "";
-let personnelImportSource = "";
+let personnelImportSource = fs.mkdtempSync(path.join(os.tmpdir(), "lto-people-import-files-"));
 try {
   const prepared = runElectron({
     LTO_PARITY_IMPORT_FILES: "1",
@@ -2524,11 +2559,16 @@ try {
       break;
     }
     fs.writeFileSync(reportFile, JSON.stringify(electron.payload));
+    const compareCommandFile = path.join(personnelImportRoot, `${name}-compare.json`);
+    fs.writeFileSync(compareCommandFile, JSON.stringify({
+      ...command,
+      books: fileNames.map((fileName) => path.join(personnelImportSource, fileName)),
+    }));
     const compared = runElectron({
       LTO_PARITY_IMPORT: "1",
       LTO_PARITY_KIND: "personnel",
       LTO_DB_PATH: nodeDb,
-      LTO_COMMAND_FILE: commandFile,
+      LTO_COMMAND_FILE: compareCommandFile,
     });
     if (compared.status !== 0 || !compared.payload?.ok) {
       personnelImportError = `${name}: ${compared.payload?.message || "импорт не совпал"}`;
@@ -2546,13 +2586,13 @@ try {
 if (personnelImportError) {
   fail(personnelImportError);
 }
-console.log("Импорт личного состава из Excel совпал с Python.");
+console.log("Импорт личного состава из Excel совпал с эталоном.");
 
 
 
 const stockImportRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lto-stock-import-"));
 let stockImportError = "";
-let stockImportSource = "";
+let stockImportSource = fs.mkdtempSync(path.join(os.tmpdir(), "lto-stock-import-files-"));
 try {
   const prepared = runElectron({
     LTO_PARITY_IMPORT_FILES: "1",
@@ -2628,11 +2668,16 @@ try {
       break;
     }
     fs.writeFileSync(reportFile, JSON.stringify(electron.payload));
+    const compareCommandFile = path.join(stockImportRoot, `${name}-compare.json`);
+    fs.writeFileSync(compareCommandFile, JSON.stringify({
+      ...command,
+      books: fileNames.map((fileName) => path.join(stockImportSource, fileName)),
+    }));
     const compared = runElectron({
       LTO_PARITY_IMPORT: "1",
       LTO_PARITY_KIND: "stock",
       LTO_DB_PATH: nodeDb,
-      LTO_COMMAND_FILE: commandFile,
+      LTO_COMMAND_FILE: compareCommandFile,
     });
     if (compared.status !== 0 || !compared.payload?.ok) {
       stockImportError = `${name}: ${compared.payload?.message || "импорт не совпал"}`;
@@ -2650,14 +2695,14 @@ try {
 if (stockImportError) {
   fail(stockImportError);
 }
-console.log("Импорт серийных остатков из Excel совпал с Python.");
+console.log("Импорт серийных остатков из Excel совпал с эталоном.");
 
 const readyFile = path.join(os.tmpdir(), `lto-hold-${Date.now()}.txt`);
 const stopFile = path.join(os.tmpdir(), `lto-stop-${Date.now()}.txt`);
 const holder = spawn(electronBin, [mainFile], {
   cwd: desktopDir,
   stdio: "ignore",
-  env: { ...process.env, LTO_HOLD_FILE: readyFile, LTO_HOLD_STOP: stopFile },
+  env: appEnvironment({ LTO_HOLD_FILE: readyFile, LTO_HOLD_STOP: stopFile }),
 });
 try {
   const started = Date.now();

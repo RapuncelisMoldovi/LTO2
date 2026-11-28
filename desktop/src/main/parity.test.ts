@@ -22,9 +22,9 @@ import {
   dumpNomenclature,
   dumpPosting,
   dumpReverse,
-  dumpPersonnel,
   type Dump,
 } from "./dump";
+import { snapshot } from "./parityHarness";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const etalonDir = path.join(desktopDir, "fixtures", "etalon");
@@ -34,7 +34,7 @@ const scenarios = JSON.parse(
   string,
   {
     phrases: Record<string, string>;
-    scenarios: Array<{ name: string; expect: string; python: boolean; command: unknown }>;
+    scenarios: Array<{ name: string; expect: string; etalon: boolean; command: unknown }>;
   }
 >;
 
@@ -48,7 +48,7 @@ async function makeDb(baseline: Baseline): Promise<Database.Database> {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "lto-parity-"));
   const file = path.join(folder, "parity.db");
   const db = new Database(file);
-  db.function("py_lower", { deterministic: true }, (value: unknown) =>
+  db.function("lower_text", { deterministic: true }, (value: unknown) =>
     String(value ?? "").toLowerCase(),
   );
   db.pragma("foreign_keys = ON");
@@ -107,7 +107,7 @@ test("отмена проводки совпадает с эталоном пр�
 test("личный состав совпадает с эталоном прежней программы", async () => {
   const db = await makeDb(personnelBaseline);
   try {
-    const mismatch = compareDump(dumpPersonnel(db), etalon("personnel", "baseline"));
+    const mismatch = compareDump(snapshot(db, "personnel"), etalon("personnel", "baseline"));
     assert.equal(mismatch, null);
   } finally {
     db.close();

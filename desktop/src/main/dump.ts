@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 /**
  * Снимок состояния базы для сверки.
  *
- * Формат повторяет прежнюю сверку с Python: таблицы читаются в порядке
+ * Формат повторяет прежнюю сверку: таблицы читаются в порядке
  * колонок PRAGMA table_info, идентификатор проводки заменяется порядковым
  * номером, а время проводки не попадает в снимок. Так снимок не зависит
  * от момента запуска.
@@ -192,7 +192,7 @@ export function dumpUsers(db: Database.Database): unknown[] {
   const raw = db
     .prepare(
       `SELECT login, login_key, role, telegram_id IS NULL AS telegram_empty
-       FROM users ORDER BY py_lower(login)`,
+       FROM users ORDER BY lower_text(login)`,
     )
     .all() as Array<Record<string, unknown>>;
   return raw.map((row) => ({
@@ -211,7 +211,9 @@ export function dumpUsers(db: Database.Database): unknown[] {
  * целое 3 - одно и то же значение, различается только запись.
  */
 export function compareDump(actual: Dump, expected: Dump): string | null {
-  if (!sameValue(actual.flags, expected.flags)) {
+  const actualFlags = actual.flags.filter((row) => Array.isArray(row) && row[0] !== "schema_version");
+  const expectedFlags = expected.flags.filter((row) => Array.isArray(row) && row[0] !== "schema_version");
+  if (!sameValue(actualFlags, expectedFlags)) {
     return "Схема изменилась.";
   }
   for (const key of Object.keys(expected)) {

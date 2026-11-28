@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSchemaCopy } from "./dbTools.mjs";
@@ -13,4 +14,7 @@ const child = spawn(process.execPath, [electronVite, "dev"], {
   stdio: "inherit",
   env: { ...process.env, LTO_DB_PATH: dbPath },
 });
-child.on("exit", (code) => process.exit(code ?? 1));
+child.on("exit", (code) => {
+  fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
+  process.exit(code ?? 1);
+});

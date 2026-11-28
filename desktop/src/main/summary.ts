@@ -41,7 +41,7 @@ export type SummaryProjection = {
   cells: Array<[number, number, number, number]>;
 };
 
-function pythonRound(value: number): number {
+function bankRound(value: number): number {
   const floor = Math.floor(value);
   const fraction = value - floor;
   if (fraction > 0.5) {
@@ -66,7 +66,7 @@ export function addYears(dateText: string, years: number): Date | null {
     return null;
   }
   const whole = Math.trunc(years);
-  const months = pythonRound((years - whole) * 12);
+  const months = bankRound((years - whole) * 12);
   const monthIndex = month - 1 + months;
   const nextYear = year + whole + Math.floor(monthIndex / 12);
   const nextMonth = ((monthIndex % 12) + 12) % 12;
@@ -108,7 +108,7 @@ export function summaryCard(db: Database.Database, supplyNorm: string): SummaryC
       `SELECT id, rank, last_name, first_name, patronymic, subdivision
        FROM personnel
        WHERE supply_norm = ? AND status = 'active' AND COALESCE(archived, 0) = 0
-       ORDER BY py_lower(last_name), py_lower(first_name)`,
+       ORDER BY lower_text(last_name), lower_text(first_name)`,
     )
     .all(norm) as Array<Record<string, unknown>>;
   const people: SummaryPerson[] = peopleRows.map((row) => ({

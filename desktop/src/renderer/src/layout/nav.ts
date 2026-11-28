@@ -4,6 +4,7 @@ import {
   Boxes,
   Building2,
   ClipboardList,
+  History,
   LayoutDashboard,
   Scale,
   Settings,
@@ -24,7 +25,8 @@ export type SectionId =
   | "nomenclature"
   | "units"
   | "norms"
-  | "part";
+  | "part"
+  | "history";
 
 export type NavItem = {
   id: SectionId;
@@ -63,7 +65,7 @@ export const NAV_GROUPS: NavGroup[] = [
       {
         id: "conduct",
         title: "Проведение",
-        description: "Приход, выдача и сдача одной корзиной.",
+        description: "",
         icon: ArrowLeftRight,
       },
       {
@@ -124,6 +126,19 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export const NAV_ITEMS = NAV_GROUPS.flatMap((group) => group.items);
 
+/**
+ * Раздел без пункта в боковом меню: открывается кнопкой из таблицы остатков.
+ */
+export const HISTORY_NAV_ITEM: NavItem = {
+  id: "history",
+  title: "История перемещений",
+  description: "",
+  icon: History,
+};
+
 export function navItem(id: SectionId): NavItem {
+  if (id === HISTORY_NAV_ITEM.id) {
+    return HISTORY_NAV_ITEM;
+  }
   return NAV_ITEMS.find((item) => item.id === id) ?? NAV_ITEMS[0];
 }

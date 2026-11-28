@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
-import { pyLower } from "./pyLower";
+import { lowerText } from "./lowerText";
 import { assertCanWrite } from "./session";
 
 export class PostError extends Error {
@@ -192,7 +192,7 @@ function mapHit(row: Record<string, unknown>): VariantHit {
 }
 
 export function searchVariants(db: Database.Database, text: string, onlyInStock: boolean): VariantHit[] {
-  const pattern = `%${pyLower(text.trim())}%`;
+  const pattern = `%${lowerText(text.trim())}%`;
   const rows = db
     .prepare(
       `${VARIANT_STOCK_SQL}
@@ -200,9 +200,9 @@ export function searchVariants(db: Database.Database, text: string, onlyInStock:
        JOIN items i ON v.item_id = i.id
        WHERE COALESCE(i.archived, 0) = 0
          AND COALESCE(v.archived, 0) = 0
-         AND (py_lower(v.full_code) LIKE ?
-          OR py_lower(i.name) LIKE ?
-          OR py_lower(COALESCE(v.size_name, '')) LIKE ?)
+         AND (lower_text(v.full_code) LIKE ?
+          OR lower_text(i.name) LIKE ?
+          OR lower_text(COALESCE(v.size_name, '')) LIKE ?)
        ORDER BY i.name COLLATE NOCASE, v.size_name COLLATE NOCASE`,
     )
     .all(pattern, pattern, pattern) as Array<Record<string, unknown>>;
@@ -569,16 +569,16 @@ export function postBasket(db: Database.Database, input: PostInput): { units: nu
 }
 
 export function listWorkOrders(db: Database.Database, search: string): WorkOrderRow[] {
-  const pattern = `%${pyLower(search.trim())}%`;
+  const pattern = `%${lowerText(search.trim())}%`;
   const rows = db
     .prepare(
       `SELECT wo.id, wo.order_no, wo.description, wo.status, wo.unit_id, u.name AS unit_name
        FROM work_orders wo
        LEFT JOIN units u ON u.id = wo.unit_id
-       WHERE py_lower(wo.order_no) LIKE ?
-          OR py_lower(COALESCE(wo.description, '')) LIKE ?
-          OR py_lower(COALESCE(u.name, '')) LIKE ?
-          OR py_lower(wo.status) LIKE ?
+       WHERE lower_text(wo.order_no) LIKE ?
+          OR lower_text(COALESCE(wo.description, '')) LIKE ?
+          OR lower_text(COALESCE(u.name, '')) LIKE ?
+          OR lower_text(wo.status) LIKE ?
        ORDER BY wo.id DESC`,
     )
     .all(pattern, pattern, pattern, pattern) as Array<Record<string, unknown>>;

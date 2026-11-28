@@ -51,7 +51,7 @@ function insertUser(db: Database.Database, login: string, password: string, role
 
 export function listUsers(db: Database.Database): UserAccount[] {
   const rows = db
-    .prepare("SELECT id, login, role FROM users ORDER BY py_lower(login)")
+    .prepare("SELECT id, login, role FROM users ORDER BY lower_text(login)")
     .all() as Array<{ id: number; login: string; role: string }>;
   return rows.map((row) => ({
     id: Number(row.id),

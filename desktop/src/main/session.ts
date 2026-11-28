@@ -23,7 +23,7 @@ export function currentSession(): Session | null {
   return current;
 }
 
-/** Чтение склада доступно любой вошедшей роли. Пустую сессию Python сюда не переносим. */
+/** Чтение склада доступно любой вошедшей роли. Пустой сессии здесь не бывает. */
 export function requireSession(): Session {
   if (!current) {
     throw new SessionError();

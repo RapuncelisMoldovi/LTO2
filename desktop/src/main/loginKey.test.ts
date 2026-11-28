@@ -3,8 +3,8 @@ import test from "node:test";
 import { loginKey } from "./loginKey";
 
 /**
- * Эталон - результат Python str.strip().casefold() из database.py.
- * Значения зафиксированы, чтобы тест не зависел от Python в среде.
+ * Эталон - результат str.strip().casefold() из прежней программы.
+ * Значения зафиксированы, чтобы тест не зависел от посторонних программ.
  */
 const cases: Array<[string, string]> = [
   [" ИВАНОВ ", "иванов"],
@@ -15,7 +15,7 @@ const cases: Array<[string, string]> = [
   ["", ""],
 ];
 
-test("ключ входа совпадает с casefold Python", () => {
+test("ключ входа совпадает с эталоном", () => {
   for (const [sample, expected] of cases) {
     assert.equal(loginKey(sample), expected, `вход «${sample}»`);
   }

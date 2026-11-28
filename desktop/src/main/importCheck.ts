@@ -6,6 +6,13 @@ import { importNorms } from "./normsImport";
 import { importPersonnel } from "./personnelImport";
 import { importStock } from "./stockImport";
 import { establishSession, clearSession } from "./session";
+import { lowerText } from "./lowerText";
+
+function openImportDatabase(filePath: string): Database.Database {
+  const db = new Database(filePath);
+  db.function("lower_text", { deterministic: true }, lowerText);
+  return db;
+}
 
 /**
  * Сверка импорта.
@@ -129,7 +136,7 @@ export async function expectImport(
 ): Promise<ImportExpect> {
   const target = path.join(folder, `expect-${path.basename(bookPath)}-${times}.db`);
   fs.copyFileSync(sourcePath, target);
-  const db = new Database(target);
+  const db = openImportDatabase(target);
   try {
     const report = await importInto(db, bookPath, category, times);
     const errors = report.errors.map((error) => normalizeError(String(error)));
@@ -187,7 +194,7 @@ export async function expectNormsImport(
 ): Promise<{ count: number; errors: string[] }> {
   const target = path.join(folder, `expect-${path.basename(bookPath)}-${times}.db`);
   fs.copyFileSync(sourcePath, target);
-  const db = new Database(target);
+  const db = openImportDatabase(target);
   try {
     clearSession();
     establishSession("учёт");
@@ -222,7 +229,7 @@ export async function expectPersonnelImport(
 ): Promise<{ added: number; updated: number; errors: string[] }> {
   const target = path.join(folder, `expect-${path.basename(bookPaths[0] ?? "books")}.db`);
   fs.copyFileSync(sourcePath, target);
-  const db = new Database(target);
+  const db = openImportDatabase(target);
   try {
     clearSession();
     establishSession("учёт");
@@ -253,7 +260,7 @@ export async function expectStockImport(
 }> {
   const target = path.join(folder, `expect-${path.basename(bookPaths[0] ?? "books")}.db`);
   fs.copyFileSync(sourcePath, target);
-  const db = new Database(target);
+  const db = openImportDatabase(target);
   try {
     clearSession();
     establishSession("учёт");

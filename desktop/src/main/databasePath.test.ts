@@ -25,7 +25,7 @@ test("копия во временном каталоге разрешена", (
 });
 
 test("окно читает текущую схему", () => {
-  assert.equal(SUPPORTED_SCHEMA_VERSION, 8);
+  assert.equal(SUPPORTED_SCHEMA_VERSION, 9);
 });
 
 test("боевой файл ищется рядом с каталогом desktop, а не рядом со сборкой", () => {

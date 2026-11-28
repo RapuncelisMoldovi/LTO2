@@ -160,6 +160,26 @@ export type ReverseTargetInput = {
   journalId: number | null;
 };
 
+export type JournalAttachment = {
+  id: number;
+  name: string;
+  mimeType: "application/pdf" | "image/jpeg";
+  sizeBytes: number;
+  createdAt: string;
+};
+
+export type JournalAttachmentsResult = { ok: true; files: JournalAttachment[] } | { ok: false; message: string };
+
+export type JournalAttachmentAddResult =
+  | { ok: true; cancelled: boolean; added: number; skipped: number; files: JournalAttachment[] }
+  | { ok: false; message: string };
+
+export type JournalAttachmentContent = JournalAttachment & { dataBase64: string };
+
+export type JournalAttachmentContentResult =
+  | { ok: true; file: JournalAttachmentContent }
+  | { ok: false; message: string };
+
 export type VariantHit = {
   variantId: number;
   fullCode: string;
@@ -199,6 +219,32 @@ export type WorkOrderItemRow = {
 export type WorkOrderItemsResult = { ok: true; rows: WorkOrderItemRow[] } | { ok: false; message: string };
 
 export type RemainingResult = { ok: true; rows: Array<WorkOrderItemRow & { qty: number }> } | { ok: false; message: string };
+
+export type OverviewDay = {
+  date: string;
+  inOperations: number;
+  outOperations: number;
+  inUnits: number;
+  outUnits: number;
+};
+
+export type OverviewOrder = Pick<WorkOrderRow, "id" | "orderNo" | "unitName" | "status" | "percent">;
+
+export type OverviewData = {
+  positions: number;
+  cat1: number;
+  cat2: number;
+  activePeople: number;
+  excludedPeople: number;
+  replaceUnits: number;
+  replacePeople: number;
+  days: OverviewDay[];
+  orders: OverviewOrder[];
+  recent: JournalLine[];
+  journalTruncated: boolean;
+};
+
+export type OverviewResult = { ok: true; data: OverviewData } | { ok: false; message: string };
 
 export type SerialHit = { factorySn: string; manufactureYear: number | null; category: number };
 
@@ -283,6 +329,50 @@ export type CardRow = {
 export type HoldingsResult = { ok: true; rows: HoldingRow[] } | { ok: false; message: string };
 
 export type CardResult = { ok: true; rows: CardRow[] } | { ok: false; message: string };
+
+/**
+ * Строка истории перемещений по позиции.
+ *
+ * moveKind различает движение по складу (приход на склад, выдача со склада)
+ * и движение по людям (выдача человеку, сдача человеком).
+ */
+export type ItemHistoryRow = {
+  journalId: number;
+  docDate: string;
+  opType: string;
+  moveKind: "stock" | "person";
+  docName: string;
+  variantId: number;
+  sizeName: string;
+  fullCode: string;
+  quantity: number;
+  qtyCat1: number | null;
+  qtyCat2: number | null;
+  factorySn: string | null;
+  manufactureYear: number | null;
+  unitName: string;
+  workOrderNo: string;
+  personName: string;
+  personOpType: string;
+};
+
+export type ItemHistoryVariant = {
+  variantId: number;
+  fullCode: string;
+  sizeName: string;
+};
+
+export type ItemHistoryResult =
+  | {
+      ok: true;
+      rows: ItemHistoryRow[];
+      variants: ItemHistoryVariant[];
+      total: number;
+      limit: number;
+      truncated: boolean;
+      hint: string;
+    }
+  | { ok: false; message: string };
 
 export type SummaryItem = {
   itemId: number;

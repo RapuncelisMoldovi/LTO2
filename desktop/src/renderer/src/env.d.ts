@@ -4,6 +4,9 @@ import type {
   DatabaseGate,
   ItemInput,
   JournalOperationResult,
+  JournalAttachmentAddResult,
+  JournalAttachmentContentResult,
+  JournalAttachmentsResult,
   JournalQuery,
   JournalExportResult,
   StockExportResult,
@@ -19,12 +22,15 @@ import type {
   NomenclatureResult,
   NormChoicesResult,
   NormsResult,
+  OverviewResult,
   CardResult,
   HoldingsResult,
+  ItemHistoryResult,
   PersonInput,
   PersonMoveInput,
   PersonResult,
   PersonnelResult,
+  Role,
   PostInput,
   RemainingResult,
   SerialsResult,
@@ -42,13 +48,21 @@ import type {
 declare global {
   interface Window {
     lto: {
+      minimizeWindow: () => Promise<void>;
+      toggleWindowMaximize: () => Promise<boolean>;
+      isWindowMaximized: () => Promise<boolean>;
+      closeWindow: () => Promise<void>;
+      onWindowMaximizedChange: (callback: (maximized: boolean) => void) => () => void;
       getDatabaseGate: () => Promise<DatabaseGate>;
+      getStoredSession: () => Promise<Role | null>;
       login: (login: string, password: string) => Promise<LoginResult>;
       createFirstUser: (login: string, password: string, password2: string) => Promise<LoginResult>;
       listUsers: () => Promise<UsersResult>;
       addUser: (login: string, password: string, role: string) => Promise<WriteResult>;
       logout: () => Promise<{ ok: true }>;
+      overview: (query: JournalQuery) => Promise<OverviewResult>;
       listStock: (search: string) => Promise<StockResult>;
+      itemHistory: (input: { itemId: number; variantId: number | null }) => Promise<ItemHistoryResult>;
       listUnits: () => Promise<UnitsResult>;
       listJournal: (query: JournalQuery) => Promise<JournalResult>;
       exportJournalExcel: (query: JournalQuery) => Promise<JournalExportResult>;
@@ -86,6 +100,9 @@ declare global {
       ) => Promise<WriteResult>;
       deleteNorm: (normId: number) => Promise<WriteResult>;
       savePart: (unitNumber: string, climate: string) => Promise<WriteResult>;
+      listJournalAttachments: (target: ReverseTargetInput) => Promise<JournalAttachmentsResult>;
+      addJournalAttachments: (target: ReverseTargetInput) => Promise<JournalAttachmentAddResult>;
+      journalAttachmentContent: (id: number) => Promise<JournalAttachmentContentResult>;
       journalOperation: (target: ReverseTargetInput) => Promise<JournalOperationResult>;
       reversePosting: (target: ReverseTargetInput) => Promise<WriteResult>;
       searchVariants: (text: string, onlyInStock: boolean) => Promise<VariantSearchResult>;

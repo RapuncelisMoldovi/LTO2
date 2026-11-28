@@ -65,12 +65,9 @@ export function journalHint(
   total: number,
   limit: number,
 ): string {
-  const period =
-    dateFrom && dateTo
-      ? `Показан период ${formatIsoDate(dateFrom)} - ${formatIsoDate(dateTo)}.`
-      : "Показан журнал.";
+  const period = dateFrom && dateTo ? `Показан период ${formatIsoDate(dateFrom)} - ${formatIsoDate(dateTo)}.` : "";
   if (total > limit) {
-    return `${period} В периоде ${total} строк. На экране ${limit} самых новых. Сузьте даты.`;
+    return `${period || "Показаны все операции."} В периоде ${total} строк. На экране ${limit} самых новых. Сузьте даты.`;
   }
   return period;
 }
@@ -116,7 +113,7 @@ export function groupJournal(rows: readonly JournalRecord[]): JournalLine[] {
   return [...groups.values()];
 }
 
-/** Поиск как на экране журнала Python: нижний регистр по документу, наряду, дате, числу и названию. */
+/** Поиск по журналу: нижний регистр по документу, наряду, дате, числу и названию. */
 export function journalLineVisible(line: JournalLine, query: string): boolean {
   const text = query.trim().toLowerCase();
   if (!text) {

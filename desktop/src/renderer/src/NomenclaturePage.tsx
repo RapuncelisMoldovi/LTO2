@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createColumnHelper } from "@tanstack/react-table";
+import { MoreHorizontal, Search, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -15,10 +16,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ItemInput, NomenclatureItem } from "../../shared/ipc";
+import { DataTable, sortableHeader } from "./components/data-table";
+import { type DataTableFeatures } from "./components/data-table-features";
 import { itemArchiveText, variantArchiveText } from "./confirm-text";
 import { Choice, ConfirmDialog, Field, Notice } from "./fields";
 
@@ -27,9 +32,21 @@ const PARACHUTE = "парашютно-десантное";
 
 type ItemDraft = ItemInput & { id: number | null };
 type VariantDraft = { itemId: number; variantId: number | null; sizeName: string; fullCode: string };
+type ActionTarget =
+  | { kind: "item"; item: NomenclatureItem }
+  | { kind: "variant"; item: NomenclatureItem; variant: NomenclatureItem["variants"][number] };
 type PendingDelete =
   | { kind: "item"; id: number; title: string; text: string }
   | { kind: "variant"; id: number; title: string; text: string };
+
+const nomenclatureColumn = createColumnHelper<DataTableFeatures, NomenclatureItem>();
+const nomenclatureColumns = nomenclatureColumn.columns([
+  nomenclatureColumn.accessor("baseCode", { header: sortableHeader("Н/Н (базовый)"), sortFn: "alphanumeric", meta: { width: 176 } }),
+  nomenclatureColumn.accessor("name", { header: sortableHeader("Наименование"), sortFn: "text" }),
+  nomenclatureColumn.accessor("uom", { header: sortableHeader("Ед. изм."), sortFn: "text", meta: { width: 112 } }),
+]);
+const variantGrid = "grid grid-cols-[2rem_11rem_minmax(0,1fr)_7rem] items-center";
+const variantGridWithActions = "grid grid-cols-[2rem_11rem_minmax(0,1fr)_7rem_3rem] items-center";
 
 function emptyItem(category: string): ItemDraft {
   return { id: null, name: "", baseCode: "", uom: "шт", itemType: "qty", category };
@@ -82,7 +99,13 @@ function Radios({
   );
 }
 
-export function NomenclaturePage({ canWrite }: { canWrite: boolean }) {
+export function NomenclaturePage({
+  canWrite,
+  onHeaderActions,
+}: {
+  canWrite: boolean;
+  onHeaderActions: (actions: ReactNode) => void;
+}) {
   const [category, setCategory] = useState(FLIGHT);
   const [search, setSearch] = useState("");
   const [items, setItems] = useState<NomenclatureItem[] | null>(null);
@@ -94,6 +117,7 @@ export function NomenclaturePage({ canWrite }: { canWrite: boolean }) {
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [importing, setImporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [menuKey, setMenuKey] = useState<string | null>(null);
 
   async function reload() {
     const result = await window.lto.listNomenclature(category);
@@ -125,11 +149,32 @@ export function NomenclaturePage({ canWrite }: { canWrite: boolean }) {
     };
   }, [category]);
 
+  useEffect(() => {
+    onHeaderActions(
+      canWrite ? (
+        <div className="ml-auto">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon"
+                disabled={importing}
+                aria-busy={importing}
+                aria-label={importing ? "Загружаю номенклатуру" : "Импорт номенклатуры из Excel"}
+                onClick={() => void importExcel()}
+              >
+                {importing ? <Spinner /> : <Upload aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{importing ? "Загружаю номенклатуру" : "Импорт номенклатуры из Excel"}</TooltipContent>
+          </Tooltip>
+        </div>
+      ) : null,
+    );
+    return () => onHeaderActions(null);
+  }, [canWrite, importing, onHeaderActions, category]);
+
   const visible = useMemo(() => (items ?? []).filter((item) => matches(item, search)), [items, search]);
-  const selectedItem = items?.find((item) => item.id === selected?.id && selected.kind === "item") ?? null;
-  const selectedVariant = items
-    ?.flatMap((item) => item.variants.map((variant) => ({ item, variant })))
-    .find((row) => selected?.kind === "variant" && row.variant.id === selected.id);
 
   async function saveItem() {
     if (!itemDraft) {
@@ -231,90 +276,100 @@ export function NomenclaturePage({ canWrite }: { canWrite: boolean }) {
     }
   }
 
+  function renderRowActions(target: ActionTarget) {
+    const id = target.kind === "item" ? target.item.id : target.variant.id;
+    const key = `${target.kind}:${id}`;
+    const label = target.kind === "item" ? target.item.name : `${target.item.name}, ${target.variant.sizeName}`;
+    const select = () => setSelected({ kind: target.kind, id });
+    return (
+      <DropdownMenu modal={false} open={menuKey === key} onOpenChange={(open) => setMenuKey(open ? key : null)}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="rowAction"
+            size="icon-sm"
+            aria-label={`Действия: ${label}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              select();
+            }}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {target.kind === "item" ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                setMenuKey(null);
+                select();
+                setVariantDraft({ itemId: target.item.id, variantId: null, sizeName: "", fullCode: "" });
+              }}
+            >
+              Добавить размер
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem
+            onSelect={() => {
+              setMenuKey(null);
+              select();
+              if (target.kind === "item") {
+                setItemDraft({
+                  id: target.item.id,
+                  name: target.item.name,
+                  baseCode: target.item.baseCode,
+                  uom: target.item.uom,
+                  itemType: target.item.itemType,
+                  category,
+                });
+              } else {
+                setVariantDraft({
+                  itemId: target.item.id,
+                  variantId: target.variant.id,
+                  sizeName: target.variant.sizeName,
+                  fullCode: target.variant.fullCode,
+                });
+              }
+            }}
+          >
+            Изменить
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={() => {
+              setMenuKey(null);
+              select();
+              setPendingDelete(target.kind === "item"
+                ? { kind: "item", id: target.item.id, title: "Архив изделия", text: itemArchiveText(target.item.name) }
+                : { kind: "variant", id: target.variant.id, title: "Архив размера", text: variantArchiveText(target.variant.sizeName) });
+            }}
+          >
+            Удалить
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
   return (
     <section className="page">
       <div className="toolbar">
         <Radios prefix="list" value={category} onChange={setCategory} />
-        {canWrite ? <Button onClick={() => setItemDraft(emptyItem(category))}>Создать изделие</Button> : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={importing} aria-busy={importing} onClick={() => void importExcel()}>
-            {importing ? <Spinner /> : null}
-            {importing ? "Загружаю..." : "Загрузить из Excel"}
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline">Действия</Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <DropdownMenuItem
-                disabled={!selectedItem}
-                onClick={() => {
-                  if (selectedItem) {
-                    setVariantDraft({ itemId: selectedItem.id, variantId: null, sizeName: "", fullCode: "" });
-                  }
-                }}
-              >
-                Добавить размер
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!selectedItem && !selectedVariant}
-                onClick={() => {
-                  if (selectedItem) {
-                    setItemDraft({
-                      id: selectedItem.id,
-                      name: selectedItem.name,
-                      baseCode: selectedItem.baseCode,
-                      uom: selectedItem.uom,
-                      itemType: selectedItem.itemType,
-                      category,
-                    });
-                  } else if (selectedVariant) {
-                    setVariantDraft({
-                      itemId: selectedVariant.item.id,
-                      variantId: selectedVariant.variant.id,
-                      sizeName: selectedVariant.variant.sizeName,
-                      fullCode: selectedVariant.variant.fullCode,
-                    });
-                  }
-                }}
-              >
-                Изменить
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!selectedItem && !selectedVariant}
-                onClick={() => {
-                  if (selectedItem) {
-                    setPendingDelete({
-                      kind: "item",
-                      id: selectedItem.id,
-                      title: "Архив изделия",
-                      text: itemArchiveText(selectedItem.name),
-                    });
-                  } else if (selectedVariant) {
-                    setPendingDelete({
-                      kind: "variant",
-                      id: selectedVariant.variant.id,
-                      title: "Архив размера",
-                      text: variantArchiveText(selectedVariant.variant.sizeName),
-                    });
-                  }
-                }}
-              >
-                Удалить
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
       </div>
-      <Field label="Поиск">
-        <Input
-          placeholder="По наименованию и номенклатурному номеру"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </Field>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+        <InputGroup>
+          <InputGroupAddon align="inline-start">
+            <Search aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
+            aria-label="Поиск по номенклатуре"
+            placeholder="По наименованию и номенклатурному номеру"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </InputGroup>
+        {canWrite ? <Button onClick={() => setItemDraft(emptyItem(category))}>Создать изделие</Button> : null}
+      </div>
       <Notice tone="ok" text={done} />
       <Notice tone="bad" text={error} />
       {items == null ? (
@@ -323,42 +378,54 @@ export function NomenclaturePage({ canWrite }: { canWrite: boolean }) {
         </p>
       ) : null}
       {items != null ? (
-        <div className="table-wrap flex flex-col gap-1">
-          {visible.map((item) => {
-            const children = visibleVariants(item);
-            return (
-              <Collapsible key={item.id} defaultOpen>
-                <div className="flex items-center gap-1">
-                  <CollapsibleTrigger asChild disabled={children.length === 0}>
-                    <Button variant="ghost" size="sm" className="w-8 px-0" aria-label="Размеры">
-                      {children.length > 0 ? "▸" : ""}
-                    </Button>
-                  </CollapsibleTrigger>
-                  <Button
-                    variant={selected?.kind === "item" && selected.id === item.id ? "secondary" : "ghost"}
-                    className="justify-start"
-                    onClick={() => setSelected({ kind: "item", id: item.id })}
-                  >
-                    {item.baseCode} - {item.name} - {item.uom || "шт"}
-                  </Button>
-                </div>
-                {children.length > 0 ? (
-                  <CollapsibleContent className="flex flex-col gap-1 pl-8">
-                    {children.map((variant) => (
-                      <Button
-                        key={variant.id}
-                        variant={selected?.kind === "variant" && selected.id === variant.id ? "secondary" : "ghost"}
-                        className="justify-start"
-                        onClick={() => setSelected({ kind: "variant", id: variant.id })}
-                      >
-                        {variant.fullCode} - {variant.sizeName}
-                      </Button>
-                    ))}
-                  </CollapsibleContent>
-                ) : null}
-              </Collapsible>
-            );
-          })}
+        <div className="table-wrap">
+          <DataTable
+            columns={nomenclatureColumns}
+            data={visible}
+            className={`table-fixed ${canWrite ? "[&_thead_th:last-child]:w-12" : ""}`}
+            getRowId={(item) => String(item.id)}
+            getRowLabel={(item) => item.name}
+            isRowSelected={(item) => selected?.kind === "item" && selected.id === item.id}
+            onRowClick={(item) => setSelected({ kind: "item", id: item.id })}
+            showRowAction={canWrite}
+            rowActionDivider={false}
+            rowActionLabel="Действия"
+            renderRowAction={(item) => renderRowActions({ kind: "item", item })}
+            detailsLabel="Размеры"
+            getRowCanExpand={(row) => visibleVariants(row.original).length > 0}
+            renderRowDetails={(item) => (
+              <div className="py-3">
+                <section aria-label={`Размеры: ${item.name}`}>
+                  <div className={`${canWrite ? variantGridWithActions : variantGrid} border-b py-2 text-xs text-muted-foreground`}>
+                    <span aria-hidden="true" />
+                    <span className="px-2">Н/Н (полный)</span>
+                    <span className="px-2">Название и размер</span>
+                    <span aria-hidden="true" />
+                    {canWrite ? <span className="sr-only">Действия с размером</span> : null}
+                  </div>
+                  {visibleVariants(item).map((variant) => (
+                    <div
+                      key={variant.id}
+                      className={`${canWrite ? variantGridWithActions : variantGrid} border-b py-1.5 last:border-0`}
+                    >
+                      <span aria-hidden="true" />
+                      <span className="truncate px-2 text-sm font-medium tabular-nums" title={variant.fullCode}>{variant.fullCode}</span>
+                      <span className="truncate px-2 text-sm" title={`${item.name}, ${variant.sizeName}`}>
+                        {item.name}<span className="ml-2 text-muted-foreground">{variant.sizeName}</span>
+                      </span>
+                      <span aria-hidden="true" />
+                      {canWrite ? (
+                        <div className="flex justify-center px-2">
+                          {renderRowActions({ kind: "variant", item, variant })}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </section>
+              </div>
+            )}
+            emptyText={error ? "" : "Нет изделий."}
+          />
         </div>
       ) : null}
 

@@ -2,6 +2,8 @@ import ExcelJS from "exceljs";
 import type Database from "better-sqlite3";
 import type { JournalQuery } from "../shared/ipc";
 import { journalFilterOf, journalSheetRows, stockSheetRows } from "./readModel";
+import { JOURNAL_SHEET_HEADERS } from "./journalExport";
+import { STOCK_SHEET_HEADERS } from "./stockExport";
 
 /**
  * Сверка выгруженной книги с тем, что должно быть в ней.
@@ -61,11 +63,7 @@ export async function readSheet(
       if (cell.type === ExcelJS.ValueType.Formula) {
         formulas = true;
       }
-      const value = cellValue(cell);
-      if (typeof value === "string" && value.startsWith("=")) {
-        formulas = true;
-      }
-      line.push(value);
+      line.push(cellValue(cell));
     }
     rows.push(line);
   });
@@ -101,10 +99,10 @@ export function compareGrid(actual: Cell[][], expected: Cell[][]): string | null
 
 /** Ожидаемое содержимое выгрузки журнала. */
 export function journalGrid(db: Database.Database, query: JournalQuery): Cell[][] {
-  return journalSheetRows(db, journalFilterOf(query)) as Cell[][];
+  return [JOURNAL_SHEET_HEADERS, ...journalSheetRows(db, journalFilterOf(query))] as Cell[][];
 }
 
 /** Ожидаемое содержимое выгрузки остатков. */
 export function stockGrid(db: Database.Database): Cell[][] {
-  return stockSheetRows(db) as Cell[][];
+  return [STOCK_SHEET_HEADERS, ...stockSheetRows(db)] as Cell[][];
 }

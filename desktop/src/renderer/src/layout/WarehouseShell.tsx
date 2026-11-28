@@ -1,29 +1,20 @@
-import { useState } from "react";
-import { Moon, Sun } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
-  SidebarHeader,
   SidebarInset,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
+  useSidebar,
   SidebarRail,
-  SidebarTrigger,
 } from "@/components/ui/sidebar";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Role } from "../../../shared/ipc";
 import { ConductPage } from "../ConductPage";
@@ -35,7 +26,19 @@ import { NormsPage, PartPage, UnitsPage } from "../ReferencePages";
 import { StockPage } from "../StockPage";
 import { SummaryPage } from "../SummaryPage";
 import { WorkOrdersPage } from "../WorkOrdersPage";
+import { ItemHistoryPage, type HistoryTarget } from "../ItemHistoryPage";
+import { AppTitlebar } from "./AppTitlebar";
 import { NAV_GROUPS, navItem, type SectionId } from "./nav";
+
+function CloseMobileSidebar({ section }: { section: SectionId }) {
+  const { isMobile, setOpenMobile } = useSidebar();
+  useEffect(() => {
+    if (isMobile) {
+      setOpenMobile(false);
+    }
+  }, [isMobile, section, setOpenMobile]);
+  return null;
+}
 
 export function WarehouseShell({
   role,
@@ -49,6 +52,11 @@ export function WarehouseShell({
   onLogout: () => void;
 }) {
   const [section, setSection] = useState<SectionId>("overview");
+  const [conductMode, setConductMode] = useState<"in" | "out">("in");
+  const [conductPosting, setConductPosting] = useState(false);
+  const [conductRequisitesOpen, setConductRequisitesOpen] = useState(true);
+  const [historyTarget, setHistoryTarget] = useState<HistoryTarget | null>(null);
+  const [pageHeaderActions, setPageHeaderActions] = useState<ReactNode>(null);
   const current = navItem(section);
   const canWrite = role === "учёт";
 
@@ -56,86 +64,113 @@ export function WarehouseShell({
     setSection(next);
   }
 
+  function openHistory(target: HistoryTarget) {
+    setHistoryTarget(target);
+    openSection("history");
+  }
+
   return (
     <TooltipProvider>
-      <SidebarProvider className="h-full min-h-0">
-        <Sidebar collapsible="icon">
-          <SidebarHeader>
-            <div className="px-2 py-1.5 group-data-[collapsible=icon]:px-0">
-              <div className="truncate text-sm font-semibold">ЛТО</div>
-              <div className="truncate text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-                Вещевой склад
-              </div>
-            </div>
-          </SidebarHeader>
-          <SidebarContent>
-            {NAV_GROUPS.map((group) => (
-              <SidebarGroup key={group.title}>
-                <SidebarGroupLabel>{group.title}</SidebarGroupLabel>
-                <SidebarGroupContent>
-                  <SidebarMenu>
-                    {group.items.map((item) => (
-                      <SidebarMenuItem key={item.id}>
-                        <SidebarMenuButton
-                          isActive={item.id === section}
-                          tooltip={item.title}
-                          onClick={() => openSection(item.id)}
-                        >
-                          <item.icon />
-                          <span>{item.title}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    ))}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            ))}
-          </SidebarContent>
-          <SidebarFooter>
-            <div className="truncate px-2 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-              Роль: {role}
-            </div>
-          </SidebarFooter>
-          <SidebarRail />
-        </Sidebar>
+      <SidebarProvider className="h-full min-h-0 flex-col">
+        <CloseMobileSidebar section={section} />
+        <AppTitlebar
+          dark={dark}
+          onDark={onDark}
+          role={role}
+          onLogout={onLogout}
+          onNavigate={openSection}
+          showSidebar
+        />
+        <div className="flex min-h-0 flex-1">
+          <Sidebar collapsible="icon" className="top-10 h-[calc(100svh-2.5rem)]">
+            <SidebarContent>
+              {NAV_GROUPS.map((group) => (
+                <SidebarGroup key={group.title}>
+                  <SidebarGroupLabel>{group.title}</SidebarGroupLabel>
+                  <SidebarGroupContent>
+                    <SidebarMenu>
+                      {group.items.map((item) => (
+                        <SidebarMenuItem key={item.id}>
+                          <SidebarMenuButton
+                            isActive={item.id === section}
+                            tooltip={item.title}
+                            onClick={() => openSection(item.id)}
+                          >
+                            <item.icon />
+                            <span>{item.title}</span>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      ))}
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </SidebarGroup>
+              ))}
+            </SidebarContent>
+            <SidebarRail />
+          </Sidebar>
         <SidebarInset className="min-h-0 overflow-hidden">
-          <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
-            <SidebarTrigger />
-            <div className="ml-auto flex items-center gap-2">
-              <Button variant="ghost" size="icon" aria-label={dark ? "Светлая тема" : "Тёмная тема"} onClick={() => onDark(!dark)}>
-                {dark ? <Sun /> : <Moon />}
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" className="h-8">
-                    {role}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuLabel>{canWrite ? "Запись включена" : "Запись отключена"}</DropdownMenuLabel>
-                  <DropdownMenuItem onClick={onLogout}>Выйти</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </header>
           <div className="shell-body">
-            <div>
-              <h1 className="text-2xl font-semibold tracking-tight">{current.title}</h1>
-              <p className="text-sm text-muted-foreground">{current.description}</p>
+            <div className="conduct-header">
+              <div className="flex items-center gap-4">
+                <h1 className="text-2xl font-semibold tracking-tight">{current.title}</h1>
+                {pageHeaderActions}
+              </div>
+              {section === "conduct" ? (
+                <RadioGroup
+                  aria-label="Тип операции"
+                  value={conductMode}
+                  onValueChange={(value) => setConductMode(value === "out" ? "out" : "in")}
+                  disabled={conductPosting}
+                  className="mt-3 flex items-center gap-4"
+                >
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem id="conduct-in" value="in" disabled={conductPosting} />
+                    <Label htmlFor="conduct-in">Приход</Label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem id="conduct-out" value="out" disabled={conductPosting} />
+                    <Label htmlFor="conduct-out">Выдача</Label>
+                  </div>
+                </RadioGroup>
+              ) : null}
+              {current.description ? (
+                <p className="mt-1 text-sm text-muted-foreground">{current.description}</p>
+              ) : null}
             </div>
             {section === "overview" ? <OverviewPage onOpen={openSection} /> : null}
-            {section === "nomenclature" ? <NomenclaturePage canWrite={canWrite} /> : null}
+            {section === "nomenclature" ? <NomenclaturePage canWrite={canWrite} onHeaderActions={setPageHeaderActions} /> : null}
             {section === "units" ? <UnitsPage canWrite={canWrite} /> : null}
-            {section === "norms" ? <NormsPage canWrite={canWrite} /> : null}
+            {section === "norms" ? <NormsPage canWrite={canWrite} onHeaderActions={setPageHeaderActions} /> : null}
             {section === "part" ? <PartPage canWrite={canWrite} /> : null}
-            {section === "stock" ? <StockPage canWrite={canWrite} /> : null}
-            {section === "journal" ? <JournalPage canWrite={canWrite} /> : null}
-            {section === "conduct" ? <ConductPage canWrite={canWrite} /> : null}
+            {section === "stock" ? (
+              <StockPage canWrite={canWrite} onOpenHistory={openHistory} onHeaderActions={setPageHeaderActions} />
+            ) : null}
+            {section === "history" && historyTarget ? (
+              <ItemHistoryPage
+                target={historyTarget}
+                onBack={() => {
+                  setHistoryTarget(null);
+                  setSection("stock");
+                }}
+              />
+            ) : null}
+            {section === "journal" ? <JournalPage canWrite={canWrite} onHeaderActions={setPageHeaderActions} /> : null}
+            {section === "conduct" ? (
+              <ConductPage
+                canWrite={canWrite}
+                mode={conductMode}
+                posting={conductPosting}
+                setPosting={setConductPosting}
+                onHeaderActions={setPageHeaderActions}
+                onRequisitesOpenChange={setConductRequisitesOpen}
+              />
+            ) : null}
             {section === "orders" ? <WorkOrdersPage canWrite={canWrite} /> : null}
-            {section === "personnel" ? <PersonnelPage canWrite={canWrite} /> : null}
+            {section === "personnel" ? <PersonnelPage canWrite={canWrite} onHeaderActions={setPageHeaderActions} /> : null}
             {section === "summary" ? <SummaryPage /> : null}
           </div>
         </SidebarInset>
+        </div>
       </SidebarProvider>
     </TooltipProvider>
   );

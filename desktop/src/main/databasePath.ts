@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 /** Схема, которую открывает окно. Окно само создаёт базу и приводит старую к текущей схеме. */
-export const SUPPORTED_SCHEMA_VERSION = 8;
+export const SUPPORTED_SCHEMA_VERSION = 9;
 
 export const BUSY_TIMEOUT_MS = 10_000;
 
@@ -33,7 +33,7 @@ export function isLiveDatabasePath(candidate: string, livePaths: readonly string
 
 /**
  * База лежит рядом с каталогом программы. Каталог опознаётся по
- * package.json в корне desktop, чтобы путь не зависел от Python-файлов.
+ * package.json в корне desktop, чтобы путь не зависел от посторонних файлов.
  */
 function databaseBesideProgram(start: string): string | null {
   let dir = path.resolve(start);

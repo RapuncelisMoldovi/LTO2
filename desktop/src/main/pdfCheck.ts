@@ -1,5 +1,11 @@
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { TextItem } from "pdfjs-dist/types/src/display/api";
+
+GlobalWorkerOptions.workerSrc = pathToFileURL(
+  createRequire(__filename).resolve("pdfjs-dist/legacy/build/pdf.worker.mjs"),
+).href;
 
 /**
  * Проверка выгруженного PDF.

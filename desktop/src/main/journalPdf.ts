@@ -26,6 +26,9 @@ export function ensurePdfPath(filePath: string): string {
 }
 
 export function journalPdfTitle(dateFrom: string, dateTo: string): string {
+  if (!dateFrom && !dateTo) {
+    return "Журнал операций (все даты)";
+  }
   return `Журнал операций (${dateFrom} \u2014 ${dateTo})`;
 }
 

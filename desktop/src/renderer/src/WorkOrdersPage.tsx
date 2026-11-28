@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createColumnHelper } from "@tanstack/react-table";
+import { MoreHorizontal, Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,7 +10,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { UnitOption, VariantHit, WorkOrderItemRow, WorkOrderRow } from "../../shared/ipc";
@@ -44,6 +52,7 @@ export function WorkOrdersPage({ canWrite }: { canWrite: boolean }) {
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<WorkOrderRow[]>([]);
   const [selected, setSelected] = useState<WorkOrderRow | null>(null);
+  const [menuRowId, setMenuRowId] = useState<number | null>(null);
   const [units, setUnits] = useState<UnitOption[]>([]);
   const [error, setError] = useState("");
   const [form, setForm] = useState<{ id: number | null; orderNo: string; unitId: number | null; description: string } | null>(null);
@@ -175,12 +184,68 @@ export function WorkOrdersPage({ canWrite }: { canWrite: boolean }) {
     }
   }
 
+  function renderRowActions(row: WorkOrderRow) {
+    return (
+      <DropdownMenu modal={false} open={menuRowId === row.id} onOpenChange={(open) => setMenuRowId(open ? row.id : null)}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="rowAction"
+            size="icon-sm"
+            aria-label={`Действия: ${row.orderNo}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setSelected(row);
+            }}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {canWrite ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                setMenuRowId(null);
+                setForm({ id: row.id, orderNo: row.orderNo, unitId: row.unitId, description: row.description });
+              }}
+            >
+              Редактировать
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem
+            onSelect={() => {
+              setMenuRowId(null);
+              void openItems(row);
+            }}
+          >
+            Состав наряда
+          </DropdownMenuItem>
+          {canWrite ? (
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => {
+                setMenuRowId(null);
+                setConfirming(true);
+              }}
+            >
+              Удалить
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
   return (
     <section className="page">
       <Notice tone="bad" text={error} />
-      <div className="toolbar">
-        <Field label="Поиск">
-          <Input
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+        <InputGroup>
+          <InputGroupAddon align="inline-start">
+            <Search aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
+            aria-label="Поиск"
             placeholder="Номер наряда, подразделение, статус, описание"
             value={search}
             onChange={(event) => {
@@ -188,28 +253,9 @@ export function WorkOrdersPage({ canWrite }: { canWrite: boolean }) {
               void reload(event.target.value);
             }}
           />
-        </Field>
+        </InputGroup>
         {canWrite ? (
           <Button onClick={() => setForm({ id: null, orderNo: "", unitId: null, description: "" })}>Добавить наряд</Button>
-        ) : null}
-        {canWrite ? (
-          <Button
-            variant="outline"
-            disabled={selected == null}
-            onClick={() =>
-              selected && setForm({ id: selected.id, orderNo: selected.orderNo, unitId: selected.unitId, description: selected.description })
-            }
-          >
-            Редактировать
-          </Button>
-        ) : null}
-        <Button variant="outline" disabled={selected == null} onClick={() => selected && void openItems(selected)}>
-          Состав наряда
-        </Button>
-        {canWrite ? (
-          <Button variant="outline" disabled={selected == null} onClick={() => setConfirming(true)}>
-            Удалить
-          </Button>
         ) : null}
       </div>
       <div className="table-wrap">
@@ -218,6 +264,8 @@ export function WorkOrdersPage({ canWrite }: { canWrite: boolean }) {
           data={rows}
           getRowId={(row) => String(row.id)}
           getRowLabel={(row) => row.orderNo}
+          rowActionLabel="Действия"
+          renderRowAction={renderRowActions}
           isRowSelected={(row) => selected?.id === row.id}
           onRowClick={setSelected}
           emptyText=""
@@ -296,7 +344,6 @@ export function WorkOrdersPage({ canWrite }: { canWrite: boolean }) {
           <DialogHeader>
             <DialogTitle>{selected ? `Состав наряда: ${selected.orderNo}` : "Состав наряда"}</DialogTitle>
           </DialogHeader>
-          <Notice tone="bad" text={error} />
           <div className="max-h-80 overflow-auto">
             <Table>
               <TableHeader>
@@ -314,7 +361,7 @@ export function WorkOrdersPage({ canWrite }: { canWrite: boolean }) {
                     <TableCell>{sizeText(item.sizeName)}</TableCell>
                     <TableCell>{item.quantity}</TableCell>
                     {canWrite ? (
-                      <TableCell className="flex gap-2">
+                      <TableCell className="flex justify-center gap-2">
                         <Button size="sm" variant="outline" onClick={() => setEditQty({ id: item.id, quantity: String(item.quantity) })}>
                           Изменить
                         </Button>

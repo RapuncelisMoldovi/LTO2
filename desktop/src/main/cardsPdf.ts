@@ -56,7 +56,7 @@ export function personnelCardIds(db: Database.Database): number[] {
     .prepare(
       `SELECT id FROM personnel
        WHERE COALESCE(archived, 0) = 0
-       ORDER BY status ASC, py_lower(last_name), py_lower(first_name)`,
+       ORDER BY status ASC, lower_text(last_name), lower_text(first_name)`,
     )
     .all() as Array<{ id: number }>;
   return rows.map((row) => Number(row.id));

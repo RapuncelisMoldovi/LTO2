@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createColumnHelper } from "@tanstack/react-table";
+import { MoreHorizontal, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -8,9 +9,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { NormChoice, NormRow, UnitOption, UserAccount } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
@@ -163,15 +171,22 @@ export function UnitsPage({ canWrite }: { canWrite: boolean }) {
   );
 }
 
-export function NormsPage({ canWrite }: { canWrite: boolean }) {
+export function NormsPage({
+  canWrite,
+  onHeaderActions,
+}: {
+  canWrite: boolean;
+  onHeaderActions: (actions: ReactNode) => void;
+}) {
   const [supplyNorm, setSupplyNorm] = useState("44");
   const [climate, setClimate] = useState("холодный");
   const [rows, setRows] = useState<NormRow[]>([]);
   const [choices, setChoices] = useState<NormChoice[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
+  const [menuRowId, setMenuRowId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
-  const [draft, setDraft] = useState<{ itemId: string; quantity: string; wear: string } | null>(null);
+  const [draft, setDraft] = useState<{ itemId: string; quantity: string; wear: string; editing: boolean } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [importing, setImporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -195,20 +210,47 @@ export function NormsPage({ canWrite }: { canWrite: boolean }) {
     });
   }, []);
 
+  useEffect(() => {
+    onHeaderActions(
+      <div className="ml-auto">
+        {canWrite ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon"
+                disabled={importing}
+                aria-busy={importing}
+                aria-label={importing ? "Импортирую нормы" : "Импорт норм из сводной Excel"}
+                onClick={() => void importExcel()}
+              >
+                {importing ? <Spinner /> : <Upload aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{importing ? "Импортирую нормы" : "Импорт норм из сводной Excel"}</TooltipContent>
+          </Tooltip>
+        ) : null}
+      </div>,
+    );
+    return () => onHeaderActions(null);
+  }, [canWrite, importing, onHeaderActions, supplyNorm]);
+
   const current = rows.find((row) => row.id === selected) ?? null;
 
   function openCreate() {
-    setDraft({ itemId: choices[0] ? String(choices[0].id) : "", quantity: "1", wear: "" });
+    setDraft({ itemId: choices[0] ? String(choices[0].id) : "", quantity: "1", wear: "", editing: false });
   }
 
-  function openEdit() {
-    if (!current) {
+  function openEdit(row?: NormRow) {
+    const target = row ?? current;
+    if (!target) {
       return;
     }
     setDraft({
-      itemId: String(current.itemId),
-      quantity: String(current.quantity),
-      wear: current.wearYears == null ? "" : String(current.wearYears),
+      itemId: String(target.itemId),
+      quantity: String(target.quantity),
+      wear: target.wearYears == null ? "" : String(target.wearYears),
+      editing: true,
     });
   }
 
@@ -284,13 +326,53 @@ export function NormsPage({ canWrite }: { canWrite: boolean }) {
     }
   }
 
-  const editing = current != null && draft?.itemId === String(current.itemId);
+  function renderRowActions(row: NormRow) {
+    return (
+      <DropdownMenu modal={false} open={menuRowId === row.id} onOpenChange={(open) => setMenuRowId(open ? row.id : null)}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="rowAction"
+            size="icon-sm"
+            aria-label={`Действия: ${row.itemName}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setSelected(row.id);
+            }}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            onSelect={() => {
+              setMenuRowId(null);
+              openEdit(row);
+            }}
+          >
+            Изменить
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={() => {
+              setMenuRowId(null);
+              setConfirming(true);
+            }}
+          >
+            Удалить
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
+  const editing = draft?.editing ?? false;
 
   return (
     <section className="page">
       <Notice tone="ok" text={done} />
       <Notice tone="bad" text={error} />
-      <div className="toolbar">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3">
         <Field label="Норма">
           <Choice
             value={supplyNorm}
@@ -312,28 +394,17 @@ export function NormsPage({ canWrite }: { canWrite: boolean }) {
           />
         </Field>
         {canWrite ? <Button onClick={openCreate}>Добавить</Button> : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={current == null} onClick={openEdit}>
-            Изменить
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={current == null} onClick={() => setConfirming(true)}>
-            Удалить
-          </Button>
-        ) : null}
-        {canWrite ? (
-          <Button variant="outline" disabled={importing} aria-busy={importing} onClick={() => void importExcel()}>
-            {importing ? <Spinner /> : null}
-            {importing ? "Импортирую..." : "Импорт из сводной Excel"}
-          </Button>
-        ) : null}
       </div>
       <div className="table-wrap">
         <DataTable
           columns={normColumns}
           data={rows}
           getRowId={(row) => String(row.id)}
+          getRowLabel={(row) => row.itemName}
+          rowActionLabel="Действия"
+          rowActionDivider={false}
+          renderRowAction={renderRowActions}
+          showRowAction={canWrite}
           isRowSelected={(row) => row.id === selected}
           onRowClick={(row) => setSelected(row.id)}
           emptyText=""

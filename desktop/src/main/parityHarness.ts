@@ -5,6 +5,7 @@ import {
   compareDump,
   dumpDirectory,
   dumpNomenclature,
+  dumpPersonnel,
   dumpPosting,
   dumpReverse,
   dumpUsers,
@@ -143,6 +144,8 @@ export function snapshot(db: Database.Database, kind: string): Dump {
       return dumpPosting(db);
     case "reverse":
       return dumpReverse(db);
+    case "personnel":
+      return dumpPersonnel(db);
     default:
       throw new Error(`Неизвестный вид снимка: ${kind}`);
   }

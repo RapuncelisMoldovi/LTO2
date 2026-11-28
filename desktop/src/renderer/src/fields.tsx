@@ -1,6 +1,6 @@
-import { cloneElement, useId, useRef, type ReactElement } from "react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { cloneElement, useEffect, useId, useRef, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import {
   Dialog,
   DialogContent,
@@ -9,22 +9,36 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field as ShadField, FieldLabel } from "@/components/ui/field";
+import { Field as ShadField, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 
 type FieldControlProps = {
   id?: string;
   "aria-labelledby"?: string;
+  "aria-describedby"?: string;
 };
 
-export function Field({ label, children }: { label: string; children: ReactElement<FieldControlProps> }) {
+export function Field({
+  label,
+  description,
+  children,
+}: {
+  label: string;
+  description?: string;
+  children: ReactElement<FieldControlProps>;
+}) {
   const controlId = useId();
   const labelId = `${controlId}-label`;
+  const descriptionId = `${controlId}-description`;
   const labelledBy = [children.props["aria-labelledby"], labelId].filter(Boolean).join(" ");
+  const describedBy = [children.props["aria-describedby"], description ? descriptionId : ""]
+    .filter(Boolean)
+    .join(" ");
   const control = cloneElement(children, {
     id: children.props.id ?? controlId,
     "aria-labelledby": labelledBy,
+    "aria-describedby": describedBy || undefined,
   });
   return (
     <ShadField className="min-w-44">
@@ -32,19 +46,44 @@ export function Field({ label, children }: { label: string; children: ReactEleme
         {label}
       </FieldLabel>
       {control}
+      {description ? (
+        <FieldDescription id={descriptionId} className="text-xs">
+          {description}
+        </FieldDescription>
+      ) : null}
     </ShadField>
   );
 }
 
-export function Notice({ tone, text }: { tone: "ok" | "bad"; text: string }) {
-  if (!text) {
-    return null;
-  }
-  return (
-    <Alert variant={tone === "bad" ? "destructive" : "default"}>
-      <AlertDescription className="whitespace-pre-line">{text}</AlertDescription>
-    </Alert>
-  );
+const noticeReferences = new Map<string, number>();
+
+export function Notice({ tone, text }: { tone: "ok" | "bad" | "warning"; text: string }) {
+  useEffect(() => {
+    if (!text) {
+      return;
+    }
+    const key = `${tone}:${text}`;
+    noticeReferences.set(key, (noticeReferences.get(key) ?? 0) + 1);
+    const toastId = toast.add({
+      id: `notice-${key}`,
+      title: tone === "ok" ? "Готово" : tone === "warning" ? "Внимание" : "Ошибка",
+      description: text,
+      type: tone === "ok" ? "success" : tone === "warning" ? "warning" : "error",
+      timeout: tone === "bad" ? 0 : tone === "warning" ? 7000 : 5000,
+      priority: tone === "bad" ? "high" : "low",
+    });
+    return () => {
+      const remaining = (noticeReferences.get(key) ?? 1) - 1;
+      if (remaining > 0) {
+        noticeReferences.set(key, remaining);
+      } else {
+        noticeReferences.delete(key);
+        toast.close(toastId);
+      }
+    };
+  }, [tone, text]);
+
+  return null;
 }
 
 export function Choice({
@@ -53,23 +92,33 @@ export function Choice({
   options,
   disabled,
   id,
+  "aria-label": ariaLabel,
   "aria-labelledby": labelledBy,
+  "aria-describedby": describedBy,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string }>;
   disabled?: boolean;
   id?: string;
+  "aria-label"?: string;
   "aria-labelledby"?: string;
+  "aria-describedby"?: string;
 }) {
   return (
-    <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger id={id} aria-labelledby={labelledBy} className="w-full min-w-44">
+    <Select selectedKey={value} onSelectionChange={(key) => onChange(String(key))} isDisabled={disabled}>
+      <SelectTrigger
+        id={id}
+        aria-label={ariaLabel}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        className="w-full min-w-44"
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent className="z-[80]">
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
+          <SelectItem key={option.value} id={option.value}>
             {option.label}
           </SelectItem>
         ))}

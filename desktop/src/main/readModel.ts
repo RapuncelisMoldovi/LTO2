@@ -7,10 +7,10 @@ import {
   journalHint,
   type JournalLine,
 } from "../shared/journal";
-import type { Role, StockRow, UnitOption } from "../shared/ipc";
+import type { ItemHistoryRow, ItemHistoryVariant, Role, StockRow, UnitOption } from "../shared/ipc";
 import { loginKey } from "./loginKey";
 import { passwordMatches } from "./password";
-import { pyLower } from "./pyLower";
+import { lowerText } from "./lowerText";
 
 export class ReadQueryError extends Error {
   constructor(message: string) {
@@ -76,11 +76,11 @@ SELECT DISTINCT i.id AS item_id
 FROM items i
 JOIN variants v ON v.item_id = i.id
 LEFT JOIN stock_serial ss ON ss.variant_id = v.id
-WHERE py_lower(i.name) LIKE ?
-   OR py_lower(i.base_code) LIKE ?
-   OR py_lower(v.full_code) LIKE ?
-   OR py_lower(COALESCE(v.size_name, '')) LIKE ?
-   OR py_lower(COALESCE(ss.factory_sn, '')) LIKE ?
+WHERE lower_text(i.name) LIKE ?
+   OR lower_text(i.base_code) LIKE ?
+   OR lower_text(v.full_code) LIKE ?
+   OR lower_text(COALESCE(v.size_name, '')) LIKE ?
+   OR lower_text(COALESCE(ss.factory_sn, '')) LIKE ?
 ORDER BY i.id
 `;
 
@@ -361,12 +361,136 @@ function toStockRow(row: StockParityRow): StockRow {
 }
 
 export function searchStockIds(db: Database.Database, search: string): number[] {
-  const pattern = `%${pyLower(search.trim())}%`;
+  const pattern = `%${lowerText(search.trim())}%`;
   const found = db.prepare(SEARCH_SQL).all(pattern, pattern, pattern, pattern, pattern) as Array<{
     item_id: number;
   }>;
   const inStock = new Set(stockParityRows(db).map((row) => row.itemId));
   return found.map((row) => Number(row.item_id)).filter((id) => inStock.has(id));
+}
+
+/**
+ * История перемещений по изделию или его размеру.
+ *
+ * Источник - журнал проводок. К каждой строке журнала подтягивается
+ * person_issues: там видно, когда имущество уходило человеку и когда
+ * человек его вернул. Ничего не вычисляется на стороне окна.
+ */
+export function listItemHistory(
+  db: Database.Database,
+  itemId: number,
+  variantId: number | null,
+): {
+  rows: ItemHistoryRow[];
+  variants: ItemHistoryVariant[];
+  total: number;
+  limit: number;
+  truncated: boolean;
+  hint: string;
+} {
+  const variants = db
+    .prepare(
+      `SELECT v.id AS variant_id, v.full_code AS full_code, v.size_name AS size_name
+       FROM variants v
+       JOIN items i ON i.id = v.item_id
+       WHERE v.item_id = ? AND COALESCE(v.archived, 0) = 0
+       ORDER BY v.size_name COLLATE NOCASE, v.full_code COLLATE NOCASE`,
+    )
+    .all(itemId) as Array<Record<string, unknown>>;
+  const variantList: ItemHistoryVariant[] = variants.map((row) => ({
+    variantId: asInt(row.variant_id),
+    fullCode: asText(row.full_code),
+    sizeName: asText(row.size_name),
+  }));
+
+  const parts = ["v.item_id = ?"];
+  const params: Array<string | number> = [itemId];
+  if (variantId != null) {
+    parts.push("j.variant_id = ?");
+    params.push(variantId);
+  }
+  const whereSql = `WHERE ${parts.join(" AND ")}`;
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM journal j JOIN variants v ON v.id = j.variant_id ${whereSql}`)
+    .get(...params) as { cnt: number };
+  const total = asInt(countRow.cnt);
+
+  const limit = JOURNAL_EXPORT_ROW_LIMIT;
+  const rows = db
+    .prepare(
+      `SELECT j.id AS journal_id,
+              COALESCE(NULLIF(TRIM(j.doc_date), ''), date(j.date)) AS doc_date,
+              j.op_type AS op_type,
+              j.doc_name AS doc_name,
+              j.variant_id AS variant_id,
+              v.size_name AS size_name,
+              v.full_code AS full_code,
+              j.quantity AS quantity,
+              j.qty_cat1 AS qty_cat1,
+              j.qty_cat2 AS qty_cat2,
+              j.factory_sn AS factory_sn,
+              j.manufacture_year AS manufacture_year,
+              COALESCE(u.name, '') AS unit_name,
+              COALESCE(wo.order_no, '') AS work_order_no,
+              COALESCE((SELECT GROUP_CONCAT(
+                    TRIM(COALESCE(p.last_name, '') || ' ' ||
+                        COALESCE(p.first_name, '') || ' ' ||
+                        COALESCE(p.patronymic, '')), ', ')
+                 FROM person_issues pi
+                 JOIN personnel p ON p.id = pi.person_id
+                 WHERE pi.journal_id = j.id), '') AS person_name,
+              COALESCE((SELECT MIN(pi.op_type) FROM person_issues pi
+                 WHERE pi.journal_id = j.id), '') AS person_op_type,
+              EXISTS(SELECT 1 FROM person_issues pi WHERE pi.journal_id = j.id) AS has_person
+       FROM journal j
+       JOIN variants v ON v.id = j.variant_id
+       LEFT JOIN units u ON u.id = j.unit_id
+       LEFT JOIN work_orders wo ON wo.id = j.work_order_id
+       ${whereSql}
+       ORDER BY COALESCE(NULLIF(TRIM(j.doc_date), ''), date(j.date)) DESC, j.id DESC
+       LIMIT ?`,
+    )
+    .all(...params, limit) as Array<Record<string, unknown>>;
+
+  const historyRows: ItemHistoryRow[] = rows.map((row) => {
+    const serial = asText(row.factory_sn);
+    const quantity = row.quantity == null || row.quantity === "" ? (serial ? 1 : 0) : asInt(row.quantity);
+    return {
+      journalId: asInt(row.journal_id),
+      docDate: asText(row.doc_date),
+      opType: asText(row.op_type),
+      moveKind: asInt(row.has_person) === 1 ? "person" : "stock",
+      docName: asText(row.doc_name),
+      variantId: asInt(row.variant_id),
+      sizeName: asText(row.size_name),
+      fullCode: asText(row.full_code),
+      quantity,
+      qtyCat1: row.qty_cat1 == null ? null : asInt(row.qty_cat1),
+      qtyCat2: row.qty_cat2 == null ? null : asInt(row.qty_cat2),
+      factorySn: serial ? serial : null,
+      manufactureYear:
+        row.manufacture_year == null || row.manufacture_year === "" ? null : asInt(row.manufacture_year),
+      unitName: asText(row.unit_name),
+      workOrderNo: asText(row.work_order_no),
+      personName: asText(row.person_name),
+      personOpType: asText(row.person_op_type),
+    };
+  });
+
+  const scope = variantId == null ? "по изделию" : "по размеру";
+  const hint =
+    total > limit
+      ? `${scope} ${total} строк. На экране ${limit} самых новых. Сузьте период.`
+      : `Показана история ${scope}.`;
+  return {
+    rows: historyRows,
+    variants: variantList,
+    total,
+    limit,
+    truncated: total > limit,
+    hint,
+  };
 }
 
 export function listUnits(db: Database.Database): UnitOption[] {
@@ -461,7 +585,7 @@ export function listJournal(
 
 type LoginCheck = { login: string; password: string; role: string | null };
 
-export type PythonDump = {
+export type ReadExpect = {
   stock: StockParityRow[];
   searchJacket: number[];
   searchSerial: number[];
@@ -491,8 +615,8 @@ function sameRows(label: string, actual: unknown, expected: unknown): string | n
   return `${label} не совпали по полям.`;
 }
 
-/** Сверка чтения с дампом Python. В текст ошибки не попадают строки склада и журнала. */
-export function mismatchMessage(db: Database.Database, dump: PythonDump): string | null {
+/** Сверка чтения с эталоном. В текст ошибки не попадают строки склада и журнала. */
+export function mismatchMessage(db: Database.Database, dump: ReadExpect): string | null {
   const checks: Array<string | null> = [
     sameRows("Остатки", stockParityRows(db), dump.stock),
     sameRows("Поиск по названию", searchStockIds(db, "курт"), dump.searchJacket),
@@ -545,7 +669,7 @@ export function mismatchMessage(db: Database.Database, dump: PythonDump): string
   for (const check of dump.loginChecks) {
     const role = authenticate(db, check.login, check.password);
     if (role !== check.role) {
-      return "Вход не совпал с Python.";
+      return "Вход не совпал с эталоном.";
     }
   }
   return checks.find((item) => item != null) ?? null;

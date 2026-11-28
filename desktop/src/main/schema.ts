@@ -9,7 +9,7 @@ import type Database from "better-sqlite3";
  * к нужному виду так же надёжно, как база с правильной.
  */
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 /** Системное подразделение, его нельзя удалить. */
 export const PROTECTED_UNIT_NAME = "Вещевой склад";
@@ -180,6 +180,18 @@ CREATE TABLE IF NOT EXISTS posting_files (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS posting_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    posting_key TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL CHECK (mime_type IN ('application/pdf', 'image/jpeg')),
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    data BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(posting_key, sha256)
+);
+
 CREATE TABLE IF NOT EXISTS invoice_buffer (
     update_id INTEGER PRIMARY KEY,
     telegram_user_id INTEGER NOT NULL,
@@ -216,6 +228,7 @@ CREATE INDEX IF NOT EXISTS idx_journal_doc_name ON journal(doc_name);
 CREATE INDEX IF NOT EXISTS idx_journal_date ON journal(date);
 CREATE INDEX IF NOT EXISTS idx_journal_doc_date ON journal(doc_date);
 CREATE INDEX IF NOT EXISTS idx_journal_posting ON journal(posting_id);
+CREATE INDEX IF NOT EXISTS idx_posting_attachments_key ON posting_attachments(posting_key);
 CREATE INDEX IF NOT EXISTS idx_journal_work_order ON journal(work_order_id);
 CREATE INDEX IF NOT EXISTS idx_variants_item ON variants(item_id);
 CREATE INDEX IF NOT EXISTS idx_items_category ON items(category);
@@ -231,6 +244,9 @@ export function schemaVersion(db: Database.Database): number {
 }
 
 function setSchemaVersion(db: Database.Database, version: number): void {
+  if (schemaVersion(db) === version) {
+    return;
+  }
   db.prepare("INSERT OR REPLACE INTO _init_flags(name, value) VALUES ('schema_version', ?)").run(version);
 }
 
@@ -428,9 +444,10 @@ function backfillLoginKeys(db: Database.Database, loginKey: (login: string | nul
   if (!tableExists(db, "users")) {
     return;
   }
-  const rows = db.prepare("SELECT id, login FROM users ORDER BY id").all() as Array<{
+  const rows = db.prepare("SELECT id, login, login_key FROM users ORDER BY id").all() as Array<{
     id: number;
     login: string;
+    login_key: string;
   }>;
   const exact = new Set(rows.map((row) => String(row.login)));
   const taken = new Set<string>();
@@ -446,6 +463,9 @@ function backfillLoginKeys(db: Database.Database, loginKey: (login: string | nul
       exact.add(login);
     }
     taken.add(key);
+    if (row.login === login && row.login_key === key) {
+      continue;
+    }
     db.prepare("UPDATE users SET login = ?, login_key = ? WHERE id = ?").run(login, key, id);
   }
 }
@@ -498,5 +518,9 @@ function seedDefaults(db: Database.Database): void {
     db.prepare("INSERT INTO units(name) VALUES (?)").run("Цех-1");
     db.prepare("INSERT OR REPLACE INTO _init_flags(name, value) VALUES ('default_units_added', 1)").run();
   }
-  db.prepare("INSERT OR IGNORE INTO units(name) VALUES (?)").run(PROTECTED_UNIT_NAME);
+  db.prepare(
+    `INSERT INTO units(name)
+     SELECT ?
+     WHERE NOT EXISTS (SELECT 1 FROM units WHERE name = ?)`,
+  ).run(PROTECTED_UNIT_NAME, PROTECTED_UNIT_NAME);
 }

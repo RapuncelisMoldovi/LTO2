@@ -168,8 +168,8 @@ export async function importPersonnel(db: Database.Database, filePath: string): 
   let anySheet = false;
   const findPerson = db.prepare(
     `SELECT id FROM personnel
-     WHERE py_lower(last_name)=py_lower(?) AND py_lower(first_name)=py_lower(?)
-       AND py_lower(patronymic)=py_lower(?) AND supply_norm=?
+     WHERE lower_text(last_name)=lower_text(?) AND lower_text(first_name)=lower_text(?)
+       AND lower_text(patronymic)=lower_text(?) AND supply_norm=?
      ORDER BY id LIMIT 1`,
   );
   for (const sheet of book.worksheets) {

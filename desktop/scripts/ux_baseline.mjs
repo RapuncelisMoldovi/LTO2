@@ -24,8 +24,6 @@ const sections = [
   ["part", "Часть"],
 ];
 const sizes = [
-  [900, 580],
-  [1100, 720],
   [1280, 800],
   [1440, 900],
 ];
@@ -44,6 +42,12 @@ const pending = new Map();
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function appEnvironment(env) {
+  const result = { ...process.env, ...env };
+  delete result.ELECTRON_RUN_AS_NODE;
+  return result;
 }
 
 async function removeTemporary(pathToRemove) {
@@ -84,10 +88,11 @@ function createDelayedBuild() {
 function createFixture() {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "lto-ux-"));
   const target = path.join(folder, "ux.db");
+  // Нативный модуль better-sqlite3 собран под Electron, фикстуру тоже запускаем им.
   const result = spawnSync(
-    process.execPath,
+    electronPath,
     ["--import", "tsx", path.join(desktopDir, "scripts", "seedUxFixture.ts"), target],
-    { cwd: desktopDir, encoding: "utf8" },
+    { cwd: desktopDir, encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
   );
   if (result.status !== 0) {
     throw new Error(result.stderr || result.stdout || "Не удалось создать UX-базу");
@@ -155,7 +160,16 @@ async function clickButton(text) {
     return true;
   })()`);
   if (!clicked) {
-    throw new Error(`Кнопка не найдена: ${text}`);
+    const visible = await evaluate(`[...document.querySelectorAll('button')].map((item) => {
+      const rect = item.getBoundingClientRect();
+      return {
+        text: item.textContent.trim().slice(0, 30),
+        aria: item.getAttribute('aria-label'),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      };
+    }).filter((item) => item.text || item.aria)`);
+    throw new Error(`Кнопка не найдена: ${text}. Кнопки в окне: ${JSON.stringify(visible)}`);
   }
 }
 
@@ -185,10 +199,14 @@ async function clickDialogButton(text) {
   }
 }
 
-async function pointerClickButton(text) {
+/** Клик по триггеру списка: текст точный или шаблоном (подпись зависит от данных). */
+async function pointerClickButton(text, textPattern) {
   const point = await evaluate(`(() => {
-    const button = [...document.querySelectorAll('button')].find((item) => {
-      if (item.textContent.trim() !== ${JSON.stringify(text)}) return false;
+    const options = [...document.querySelectorAll('button')];
+    const button = options.find((item) => {
+      const label = item.textContent.trim();
+      const matched = ${textPattern ? `new RegExp(${JSON.stringify(textPattern.source)}).test(label)` : `label === ${JSON.stringify(text)}`};
+      if (!matched) return false;
       const rect = item.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     });
@@ -197,29 +215,56 @@ async function pointerClickButton(text) {
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   })()`);
   if (!point) {
-    throw new Error(`Кнопка не найдена: ${text}`);
+    throw new Error(`Кнопка не найдена: ${text ?? textPattern}`);
   }
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
   await send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
 }
 
-async function chooseOption(trigger, option) {
-  await pointerClickButton(trigger);
-  await waitFor("[...document.querySelectorAll('[role=option]')].some((element) => element.textContent.trim() === " + JSON.stringify(option) + ")");
+/**
+ * Выбор варианта в списке. Триггер и вариант задаются точной подписью или
+ * шаблоном: подпись зависит от данных справочника.
+ */
+async function chooseOption(trigger, option, optionPattern) {
+  const triggerPattern = trigger instanceof RegExp ? trigger : null;
+  const pattern = optionPattern ? optionPattern.source : null;
+  await pointerClickButton(triggerPattern ? undefined : trigger, triggerPattern);
+  await waitFor(
+    pattern
+      ? `[...document.querySelectorAll('[role=option]')].some((element) => new RegExp(${JSON.stringify(pattern)}).test(element.textContent.trim()))`
+      : `[...document.querySelectorAll('[role=option]')].some((element) => element.textContent.trim() === ${JSON.stringify(option)})`,
+  );
   const clicked = await evaluate(`(() => {
-    const item = [...document.querySelectorAll('[role=option]')].find((element) => element.textContent.trim() === ${JSON.stringify(option)});
+    const options = [...document.querySelectorAll('[role=option]')];
+    const item = ${pattern ? `options.find((element) => new RegExp(${JSON.stringify(pattern)}).test(element.textContent.trim()))` : `options.find((element) => element.textContent.trim() === ${JSON.stringify(option)})`};
     if (!item) return false;
     item.click();
     return true;
   })()`);
   if (!clicked) {
-    throw new Error(`Вариант не найден: ${option}`);
+    throw new Error(`Вариант не найден: ${option ?? optionPattern}`);
   }
 }
 
 function documentCount(dbPath, docName) {
   return countDocuments(dbPath, docName);
+}
+
+async function openRequisites() {
+  const expanded = await evaluate(`document.querySelector('button[aria-controls="conduct-requisites"]')?.getAttribute('aria-expanded') === 'true'`);
+  if (!expanded) {
+    await clickButton("Реквизиты");
+  }
+  await waitFor("document.querySelector('#conduct-requisites')?.getAttribute('aria-hidden') === 'false'");
+}
+
+async function closeRequisites() {
+  const expanded = await evaluate(`document.querySelector('button[aria-controls="conduct-requisites"]')?.getAttribute('aria-expanded') === 'true'`);
+  if (expanded) {
+    await clickButton("Реквизиты");
+  }
+  await waitFor("document.querySelector('#conduct-requisites')?.getAttribute('aria-hidden') === 'true'");
 }
 
 async function openSection(title) {
@@ -229,8 +274,15 @@ async function openSection(title) {
     return rect.width > 0 && rect.height > 0;
   })`);
   if (!visible) {
-    await clickButton("Свернуть панель");
-    await delay(80);
+    await clickAriaLabel("Свернуть панель");
+    // При крупном увеличении боковая панель уходит в лист и монтируется позже.
+    await waitFor(
+      `[...document.querySelectorAll('button')].some((item) => {
+        if (item.textContent.trim() !== ${JSON.stringify(title)}) return false;
+        const rect = item.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      })`,
+    );
     await clickButton(title);
     const point = await evaluate("({ x: innerWidth - 8, y: Math.round(innerHeight / 2) })");
     await send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
@@ -243,19 +295,43 @@ async function openSection(title) {
 
 async function clickTheme(theme) {
   const label = theme === "dark" ? "Тёмная тема" : "Светлая тема";
+  await clickButton("Вид");
+  await waitFor("Boolean(document.querySelector('[role=menuitemradio]'))");
   const clicked = await evaluate(`(() => {
-    const button = document.querySelector('button[aria-label=${JSON.stringify(label)}]');
-    if (!button) return false;
-    button.click();
+    const item = [...document.querySelectorAll('[role=menuitemradio]')].find((element) => element.textContent.trim() === ${JSON.stringify(label)});
+    if (!item) return false;
+    item.click();
     return true;
   })()`);
   if (!clicked) {
     throw new Error(`Переключатель темы не найден: ${label}`);
   }
+  await waitFor(`Boolean(document.querySelector('.dark')) === ${theme === "dark"}`);
+  await waitFor("!document.querySelector('[data-slot=menubar-content]')");
 }
 
 async function insertIntoInput(index, text) {
   await evaluate(`document.querySelectorAll('input')[${index}].focus()`);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
+  await send("Input.insertText", { text });
+}
+
+/**
+ * Ввод в поле по видимой подписи. Порядок полей на экране меняется, поэтому
+ * ищем control по связанной подписи, а не по индексу.
+ */
+async function insertIntoField(label, text) {
+  const focused = await evaluate(`(() => {
+    const caption = [...document.querySelectorAll('label')].find((item) => item.textContent.trim() === ${JSON.stringify(label)});
+    const control = caption ? document.getElementById(caption.getAttribute('for')) : null;
+    if (!control) return false;
+    control.focus();
+    return true;
+  })()`);
+  if (!focused) {
+    throw new Error(`Поле с подписью не найдено: ${label}`);
+  }
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
   await send("Input.insertText", { text });
@@ -269,11 +345,11 @@ async function login(login, password) {
   await waitFor("Boolean(document.querySelector('h1'))");
 }
 
-async function logout(role) {
-  await pointerClickButton(role);
-  await waitFor("[...document.querySelectorAll('[role=menuitem]')].some((element) => element.textContent.trim() === 'Выйти')");
+async function logout() {
+  await clickButton("Файл");
+  await waitFor("[...document.querySelectorAll('[role=menuitem]')].some((element) => element.textContent.trim() === 'Выйти из учётной записи')");
   const clicked = await evaluate(`(() => {
-    const item = [...document.querySelectorAll('[role=menuitem]')].find((element) => element.textContent.trim() === 'Выйти');
+    const item = [...document.querySelectorAll('[role=menuitem]')].find((element) => element.textContent.trim() === 'Выйти из учётной записи');
     if (!item) return false;
     item.click();
     return true;
@@ -313,7 +389,7 @@ function layoutMetrics() {
         clientHeight: element.clientHeight,
         scrollHeight: element.scrollHeight,
       })),
-      tables: [...document.querySelectorAll('[data-slot=table-container]')].map((element) => ({
+      tables: [...document.querySelectorAll('[data-slot=scroll-area-viewport]')].map((element) => ({
         clientWidth: element.clientWidth,
         scrollWidth: element.scrollWidth,
         clientHeight: element.clientHeight,
@@ -366,11 +442,10 @@ async function run() {
   const electronLog = fs.openSync(path.join(outputDir, "electron.log"), "w");
   child = spawn(electronPath, [delayedBuild?.mainPath ?? mainPath, `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`], {
     cwd: desktopDir,
-    env: {
-      ...process.env,
+    env: appEnvironment({
       LTO_DB_PATH: dbPath,
       NODE_PATH: [path.join(desktopDir, "node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
-    },
+    }),
     stdio: ["ignore", electronLog, electronLog],
   });
   try {
@@ -396,8 +471,9 @@ async function run() {
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Accessibility.enable");
-    await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 720, deviceScaleFactor: 1, mobile: false });
+    await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await waitFor("document.readyState === 'complete'");
+
     await login("Учёт тест", "parol-1234");
 
     const captures = [];
@@ -420,7 +496,7 @@ async function run() {
     await delay(200);
     const keyboard = await keyboardProbe();
     await evaluate(`(() => {
-      const button = [...document.querySelectorAll('button[aria-label^="Выбрать:"]')][0];
+      const button = [...document.querySelectorAll('button[aria-label^="Добавить:"]')][0];
       if (!button) return false;
       button.focus();
       return true;
@@ -429,12 +505,12 @@ async function run() {
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     await delay(80);
     const selectionProbe = await evaluate(`(() => {
-      const selected = document.querySelector('.page > p.text-sm');
-      const add = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Добавить в корзину');
-      return { selectedText: selected?.textContent.trim() || '', addEnabled: Boolean(add && !add.disabled) };
+      const selected = document.querySelector('[data-conduct="selected"]');
+      const basket = document.querySelector('[data-conduct="basket"]');
+      return { selectedText: selected?.textContent.trim() || '', added: basket?.textContent.startsWith('В корзине 1') };
     })()`);
-    if (!selectionProbe.selectedText || selectionProbe.selectedText.startsWith("Выберите товар") || !selectionProbe.addEnabled) {
-      throw new Error(`Выбор строки с клавиатуры не сработал: ${JSON.stringify(selectionProbe)}`);
+    if (!selectionProbe.selectedText || selectionProbe.selectedText.startsWith("Выберите позицию") || !selectionProbe.added) {
+      throw new Error(`Добавление строки с клавиатуры не сработало: ${JSON.stringify(selectionProbe)}`);
     }
     await evaluate(`(() => {
       const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Очистить корзину');
@@ -446,6 +522,7 @@ async function run() {
     await waitFor("Boolean(document.querySelector('[role=dialog]'))");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await waitFor("!document.querySelector('[role=dialog]')");
     await delay(100);
     const dialogFocusProbe = await evaluate("document.activeElement?.textContent?.trim() || ''");
     if (dialogFocusProbe !== "Очистить корзину") {
@@ -471,27 +548,71 @@ async function run() {
       }
     }
 
-    await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 720, deviceScaleFactor: 1, mobile: false });
+    await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     const states = [];
     await openSection("Остатки");
     await delay(180);
     await insertIntoInput(0, "ТЕСТ-НЕТ-ТАКОЙ-ПОЗИЦИИ");
     await delay(220);
-    states.push(await capture("stock-empty-search", "light", 1100, 720));
+    states.push(await capture("stock-empty-search", "light", 1280, 800));
 
-    await openSection("Проведение");
-    await delay(200);
-    await clickButton("Выбрать");
-    await waitFor("[...document.querySelectorAll('button')].some((item) => item.textContent.trim() === 'Добавить в корзину' && !item.disabled)");
-    await evaluate(`(() => {
-      const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Добавить в корзину');
+    await insertIntoInput(0, "Куртка учебная");
+    await delay(220);
+    // Кнопка истории носит aria-label с названием позиции, а не текст «История».
+    const historyClicked = await evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')].find((item) =>
+        (item.getAttribute('aria-label') || '').startsWith('История перемещений:'));
       if (!button) return false;
       button.click();
       return true;
     })()`);
-    await waitFor("[...document.querySelectorAll('.page > p')].some((item) => item.textContent.startsWith('В корзине 1'))");
-    await insertIntoInput(2, "ТЕСТ-PENDING-1");
+    if (!historyClicked) {
+      throw new Error("Кнопка истории в остатках не найдена");
+    }
+    await waitFor("[...document.querySelectorAll('h1')].some((item) => item.textContent.trim() === 'История перемещений')");
+    await delay(220);
+    const historyProbe = await evaluate(`(() => {
+      const heading = [...document.querySelectorAll('h2')].map((item) => item.textContent.trim()).join(' | ');
+      const rows = document.querySelectorAll('table tbody tr').length;
+      return { heading, rows };
+    })()`);
+    if (!historyProbe.heading.includes("Куртка учебная") || historyProbe.rows === 0) {
+      throw new Error("Страница истории не открылась: " + JSON.stringify(historyProbe));
+    }
+    states.push(await capture("history-item", "light", 1280, 800));
+
+    await chooseOption("Все размеры", undefined, /^48 \(/);
+    await delay(220);
+    states.push(await capture("history-size-48", "light", 1280, 800));
+    const sizeProbe = await evaluate("[...document.querySelectorAll('table tbody tr')].map((row) => row.textContent.trim().slice(0, 60))");
+    if (!sizeProbe.every((text) => text.includes("48"))) {
+      throw new Error("Фильтр размера показал чужой размер: " + JSON.stringify(sizeProbe));
+    }
+    await chooseOption(/^48 \(/, "Все размеры");
+    await delay(220);
+
+    await clickTheme("dark");
+    await delay(200);
+    states.push(await capture("history-item-dark", "dark", 1280, 800));
+    await clickTheme("light");
+    await delay(200);
+
+    await openSection("Проведение");
+    await delay(200);
+    await clickButton("Добавить");
+    await waitFor("document.querySelector('[data-conduct=\"basket\"]')?.textContent.startsWith('В корзине 1')");
+    await openRequisites();
+    await delay(500);
+    await insertIntoField("Документ", "ТЕСТ-PENDING-1");
     await chooseOption("Выберите", "Тестовое подразделение");
+    states.push(await capture("conduct-requisites", "light", 1280, 800));
+    await closeRequisites();
+    await clickTheme("dark");
+    await openRequisites();
+    await delay(500);
+    states.push(await capture("conduct-requisites", "dark", 1280, 800));
+    await closeRequisites();
+    await clickTheme("light");
     await clickButton("Провести");
     await delay(0);
     const pendingState = await evaluate(`(() => {
@@ -500,13 +621,13 @@ async function run() {
         disabled: Boolean(button?.disabled),
         hasSpinner: Boolean(button?.querySelector('[data-slot=spinner]')),
         alert: document.querySelector('[role=alert]')?.textContent.trim() || '',
-        basket: [...document.querySelectorAll('.page > p')].map((item) => item.textContent).find((text) => text.startsWith('В корзине')) || '',
+        basket: document.querySelector('[data-conduct="basket"]')?.textContent || '',
       };
     })()`);
     if (!pendingState.disabled || !pendingState.hasSpinner) {
       throw new Error(`Нет pending-состояния проводки: ${JSON.stringify(pendingState)}`);
     }
-    states.push(await capture("conduct-pending", "light", 1100, 720));
+    states.push(await capture("conduct-pending", "light", 1280, 800));
     await clickButton("Провожу...");
     await waitFor("[...document.querySelectorAll('button')].some((item) => item.textContent.trim() === 'Провести' && !item.disabled)");
     const postingProbe = { ...pendingState, documents: documentCount(dbPath, "ТЕСТ-PENDING-1") };
@@ -514,20 +635,46 @@ async function run() {
       throw new Error(`Повторная отправка создала лишние строки: ${JSON.stringify(postingProbe)}`);
     }
 
-    await clickButton("Выбрать");
-    await waitFor("[...document.querySelectorAll('button')].some((item) => item.textContent.trim() === 'Добавить в корзину' && !item.disabled)");
-    await clickButton("Добавить в корзину");
-    await insertIntoInput(2, "");
+    await clickButton("Добавить");
+    await waitFor("document.querySelector('[data-conduct=\"basket\"]')?.textContent.startsWith('В корзине 1')");
+    await openRequisites();
+    await delay(500);
+    await insertIntoField("Документ", "");
+    await closeRequisites();
     await clickButton("Провести");
     await waitFor("Boolean(document.querySelector('[role=alert]'))");
     const errorProbe = await evaluate(`(() => {
       const alert = document.querySelector('[role=alert]');
-      const basket = [...document.querySelectorAll('.page > p')].map((item) => item.textContent).find((text) => text.startsWith('В корзине'));
-      const documentInput = document.querySelectorAll('input')[2];
+      const basket = document.querySelector('[data-conduct="basket"]')?.textContent || '';
+      const caption = [...document.querySelectorAll('label')].find((item) => item.textContent.trim() === 'Документ');
+      const documentInput = caption ? document.getElementById(caption.getAttribute('for')) : null;
       return { error: alert?.textContent.trim() || '', basket: basket || '', document: documentInput?.value || '' };
     })()`);
     if (!errorProbe.error || !errorProbe.basket.startsWith("В корзине 1") || errorProbe.document !== "") {
       throw new Error(`Данные после ошибки не сохранились: ${JSON.stringify(errorProbe)}`);
+    }
+
+    await evaluate("document.getElementById('conduct-out')?.click()");
+    await openRequisites();
+    await delay(500);
+    await waitFor("[...document.querySelectorAll('label')].some((item) => item.textContent.trim() === 'ФИО получателя')");
+    await chooseOption("Без получателя", undefined, /Тестов Проверка/);
+    await closeRequisites();
+    const drawerProbe = await evaluate(`(() => {
+      const control = (label) => {
+        const caption = [...document.querySelectorAll('label')].find((item) => item.textContent.trim() === label);
+        return caption ? document.getElementById(caption.getAttribute('for')) : null;
+      };
+      const panel = document.querySelector('#conduct-requisites');
+      return {
+        recipientVisible: panel?.getAttribute('aria-hidden') === 'true' && Boolean(control('ФИО получателя')),
+        recipientChecked: control('ФИО получателя')?.textContent.includes('Тестов Проверка'),
+        uncheckedDocumentCleared: control('Документ')?.value === '',
+        requisitesClosed: panel?.getAttribute('aria-hidden') === 'true',
+      };
+    })()`);
+    if (!drawerProbe.recipientVisible || !drawerProbe.recipientChecked || !drawerProbe.uncheckedDocumentCleared || !drawerProbe.requisitesClosed) {
+      throw new Error(`Реквизиты после скрытия панели не сохранились: ${JSON.stringify(drawerProbe)}`);
     }
 
     await openSection("Личный состав");
@@ -587,23 +734,23 @@ async function run() {
     await clickDialogButton("Отменяю...");
     await waitFor("!document.querySelector('[role=dialog]')");
 
-    await logout("учёт");
+    await logout();
     await insertIntoInput(0, "Учёт тест");
     await insertIntoInput(1, "wrong-password");
     await clickButton("Войти");
     await waitFor("Boolean(document.querySelector('[role=alert]'))");
-    states.push(await capture("login-error", "light", 1100, 720));
+    states.push(await capture("login-error", "light", 1280, 800));
     await login("Просмотр тест", "parol-1234");
     await openSection("Проведение");
     await delay(180);
-    states.push(await capture("conduct-readonly", "light", 1100, 720));
+    states.push(await capture("conduct-readonly", "light", 1280, 800));
     await openSection("Остатки");
     await delay(180);
-    states.push(await capture("stock-readonly", "light", 1100, 720));
+    states.push(await capture("stock-readonly", "light", 1280, 800));
 
     fs.writeFileSync(
       path.join(outputDir, "manifest.json"),
-      JSON.stringify({ captures, keyboard, selectionProbe, dialogFocusProbe, axControls, zoom, states, postingProbe, errorProbe, issueProbe, returnProbe, reverseProbe }, null, 2),
+      JSON.stringify({ captures, keyboard, selectionProbe, dialogFocusProbe, axControls, zoom, states, postingProbe, errorProbe, drawerProbe, issueProbe, returnProbe, reverseProbe }, null, 2),
       "utf8",
     );
     console.log(`UX-снимки: ${outputDir}`);

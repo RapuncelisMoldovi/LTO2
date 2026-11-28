@@ -97,7 +97,7 @@ for (const group of GROUPS) {
     scenarios: scenarios.map((scenario) => ({
       name: scenario.name,
       expect: scenario.expect,
-      python: scenario.python !== false,
+      etalon: scenario.etalon !== false,
       command: scenario.command,
     })),
   };

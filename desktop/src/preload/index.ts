@@ -3,6 +3,9 @@ import type {
   DatabaseGate,
   ItemInput,
   JournalOperationResult,
+  JournalAttachmentAddResult,
+  JournalAttachmentContentResult,
+  JournalAttachmentsResult,
   JournalQuery,
   ReverseTargetInput,
   JournalExportResult,
@@ -18,12 +21,15 @@ import type {
   NomenclatureResult,
   NormChoicesResult,
   NormsResult,
+  OverviewResult,
   CardResult,
   HoldingsResult,
+  ItemHistoryResult,
   PersonInput,
   PersonMoveInput,
   PersonResult,
   PersonnelResult,
+  Role,
   PostInput,
   RemainingResult,
   SerialsResult,
@@ -39,7 +45,17 @@ import type {
 } from "../shared/ipc";
 
 const lto = {
+  minimizeWindow: (): Promise<void> => ipcRenderer.invoke("lto:minimizeWindow"),
+  toggleWindowMaximize: (): Promise<boolean> => ipcRenderer.invoke("lto:toggleWindowMaximize"),
+  isWindowMaximized: (): Promise<boolean> => ipcRenderer.invoke("lto:isWindowMaximized"),
+  closeWindow: (): Promise<void> => ipcRenderer.invoke("lto:closeWindow"),
+  onWindowMaximizedChange: (callback: (maximized: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => callback(maximized);
+    ipcRenderer.on("lto:windowMaximizedChange", listener);
+    return () => ipcRenderer.removeListener("lto:windowMaximizedChange", listener);
+  },
   getDatabaseGate: (): Promise<DatabaseGate> => ipcRenderer.invoke("lto:getDatabaseGate"),
+  getStoredSession: (): Promise<Role | null> => ipcRenderer.invoke("lto:getStoredSession"),
   login: (login: string, password: string): Promise<LoginResult> =>
     ipcRenderer.invoke("lto:login", { login, password }),
   createFirstUser: (login: string, password: string, password2: string): Promise<LoginResult> =>
@@ -48,7 +64,12 @@ const lto = {
   addUser: (login: string, password: string, role: string): Promise<WriteResult> =>
     ipcRenderer.invoke("lto:addUser", { login, password, role }),
   logout: (): Promise<{ ok: true }> => ipcRenderer.invoke("lto:logout"),
+  overview: (query: JournalQuery): Promise<OverviewResult> => ipcRenderer.invoke("lto:overview", query),
   listStock: (search: string): Promise<StockResult> => ipcRenderer.invoke("lto:listStock", { search }),
+  itemHistory: (input: {
+    itemId: number;
+    variantId: number | null;
+  }): Promise<ItemHistoryResult> => ipcRenderer.invoke("lto:itemHistory", input),
   listUnits: (): Promise<UnitsResult> => ipcRenderer.invoke("lto:listUnits"),
   listJournal: (query: JournalQuery): Promise<JournalResult> => ipcRenderer.invoke("lto:listJournal", query),
   exportJournalExcel: (query: JournalQuery): Promise<JournalExportResult> =>
@@ -99,6 +120,12 @@ const lto = {
   deleteNorm: (normId: number): Promise<WriteResult> => ipcRenderer.invoke("lto:deleteNorm", { normId }),
   savePart: (unitNumber: string, climate: string): Promise<WriteResult> =>
     ipcRenderer.invoke("lto:savePart", { unitNumber, climate }),
+  listJournalAttachments: (target: ReverseTargetInput): Promise<JournalAttachmentsResult> =>
+    ipcRenderer.invoke("lto:listJournalAttachments", target),
+  addJournalAttachments: (target: ReverseTargetInput): Promise<JournalAttachmentAddResult> =>
+    ipcRenderer.invoke("lto:addJournalAttachments", target),
+  journalAttachmentContent: (id: number): Promise<JournalAttachmentContentResult> =>
+    ipcRenderer.invoke("lto:journalAttachmentContent", { id }),
   journalOperation: (target: ReverseTargetInput): Promise<JournalOperationResult> =>
     ipcRenderer.invoke("lto:journalOperation", target),
   reversePosting: (target: ReverseTargetInput): Promise<WriteResult> =>

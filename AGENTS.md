@@ -14,8 +14,8 @@
 Electron 39, React 19 и TypeScript в каталоге `desktop/`. Данные в одном
 SQLite-файле `warehouse.db` рядом с программой.
 
-Python-версии больше нет: `main.py`, `database.py` и связанные файлы
-удалены из репозитория. Всё, что они делали, перенесено в `desktop/`.
+Прежняя версия на Python удалена из репозитория. Всё, что она делала,
+перенесено в `desktop/`.
 
 | Задача | Куда смотреть |
 |---|---|
@@ -28,10 +28,14 @@ Python-версии больше нет: `main.py`, `database.py` и связа�
 | Подразделения, нормы, часть | `desktop/src/main/directory.ts` |
 | Личный состав, выдача, сдача | `desktop/src/main/personnel.ts` |
 | Сводная карточка | `desktop/src/main/summary.ts` |
+| Показатели и график обзора | `desktop/src/main/overview.ts` |
+| Сканы проводок PDF/JPG | `desktop/src/main/attachments.ts` |
 | Выгрузка журнала и остатков | `desktop/src/main/journalExport.ts`, `stockExport.ts`, `journalPdf.ts`, `stockPdf.ts` |
 | Импорт из Excel | `desktop/src/main/nomenclatureImport.ts`, `normsImport.ts`, `personnelImport.ts`, `stockImport.ts` |
 | Нормы по умолчанию | `desktop/default_data/44norm.xlsx`, `desktop/default_data/45norm.xlsx` |
 | Общий вид, цвета, плотность | `desktop/UX_GUIDELINES.md` |
+| Визуальный язык: красота и удобство | `desktop/DESIGN_GUIDE.md` |
+| Промпт для агента по дизайну | `desktop/DESIGN_PROMPT.md` |
 | План работ по интерфейсу | `desktop/UX_WORK_PLAN.md` |
 
 Читай только файлы и функции, нужные текущей задаче. Ищи функцию, не
@@ -40,7 +44,7 @@ Python-версии больше нет: `main.py`, `database.py` и связа�
 ## Стек и границы
 
 - Electron 39, React 19, TypeScript strict, electron-vite, Tailwind 4 CSS-first
-  (`@theme`), shadcn/ui в стиле `radix-vega`, Radix, Lucide, TanStack Table v9,
+  (`@theme`), shadcn/ui в стиле `radix-vega`, Radix, Base UI, Lucide, TanStack Table v9,
   Inter Variable, `cmdk`. `better-sqlite3` только в главном процессе.
 - Модули окна (`src/main/`) не обращаются к Electron, кроме `index.ts`.
   Поэтому проводки, номенклатуру и личный состав можно проверять обычным
@@ -101,29 +105,36 @@ Python-версии больше нет: `main.py`, `database.py` и связа�
   Срок носки в нормах хранится дробным числом.
 - Нормы по умолчанию загружаются один раз в жизни базы, флаг
   `default_norms_loaded` в `_init_flags`.
-- SQL только с параметрами. `py_lower` нужен для поиска по кириллице:
+- SQL только с параметрами. `lower_text` нужен для поиска по кириллице:
   встроенный `lower()` SQLite её не обрабатывает.
 - Номер схемы лежит в `_init_flags.schema_version`. Текущий номер -
-  `SCHEMA_VERSION` в `desktop/src/main/schema.ts` (сейчас 8). Новая миграция -
+  `SCHEMA_VERSION` в `desktop/src/main/schema.ts` (сейчас 9). Новая миграция -
   следующая версия. Перенос старой базы проверяет форму таблиц, а не только
   записанный номер: недостающие колонки добираются всегда.
 - Вход и роли лежат в таблице `users` той же базы. Роль `учёт` проводит и
   меняет данные. Роль `просмотр` получает отказ от `assertCanWrite`.
   Пароль хранится как PBKDF2, не открытым текстом.
+- Сессия восстанавливается после перезапуска приложения, но сбрасывается
+  после перезагрузки ОС и при выходе пользователя. Пароль не сохраняется.
+  При доступном `safeStorage` роль и путь базы зашифрованы, иначе на диск
+  попадают только они, без учётных данных пользователя.
 - Окно само создаёт базу при первом запуске и переносит старую базу
   на текущую схему. Отдельной программы для миграции больше нет.
 
 ## Интерфейс
 
 Правила вида, плотности, формулировок и проверки - в
-`desktop/UX_GUIDELINES.md`. Порядок работ по интерфейсу - в
+`desktop/UX_GUIDELINES.md`. Визуальный язык: палитра, типографика, отступы,
+возвышение, движение, приёмы сборки экранов - в `desktop/DESIGN_GUIDE.md`.
+Порядок работ по интерфейсу - в
 `desktop/UX_WORK_PLAN.md`. Перед правкой экрана прочитай нужные разделы этих
 файлов, а не только этот.
 
 Коротко: бери готовые компоненты из `desktop/src/renderer/src/components/ui`,
 не вводи новые библиотеки без обоснования, опасное действие подтверждай
-общим `ConfirmDialog` из `fields.tsx`, ошибку показывай короткой русской
-фразой, подробности пиши в лог.
+общим `ConfirmDialog` из `fields.tsx`. Ошибки, успехи и предупреждения выводи
+через `Notice`: общий Toast на Base UI содержит Alert и стоит сверху по центру,
+внутри страниц отдельных всплывающих сообщений нет. Подробности ошибок пиши в лог.
 
 ## Порядок работы
 

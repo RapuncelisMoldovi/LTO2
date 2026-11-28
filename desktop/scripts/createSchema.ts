@@ -8,7 +8,7 @@ import { loginKey } from "../src/main/loginKey";
  * Нужна для проверок: сверка и разработка идут на временных копиях,
  * боевая база не открывается. Схему создаёт тот же код, что и окно.
  *
- * Запуск: node --import tsx scripts/createSchema.ts <путь к файлу>
+ * Запуск: node scripts/electronNode.mjs --import tsx scripts/createSchema.ts <путь к файлу>
  */
 const target = process.argv[2];
 if (!target) {
@@ -18,7 +18,7 @@ if (!target) {
 
 const db = new Database(target);
 try {
-  db.function("py_lower", { deterministic: true }, (value: unknown) =>
+  db.function("lower_text", { deterministic: true }, (value: unknown) =>
     String(value ?? "").toLowerCase(),
   );
   db.pragma("foreign_keys = ON");

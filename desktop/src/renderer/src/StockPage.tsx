@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createColumnHelper } from "@tanstack/react-table";
+import { FileSpreadsheet, FileText, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { StockRow, UnitOption } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
@@ -24,7 +26,15 @@ const stockColumns = stockColumn.columns([
   stockColumn.accessor("uom", { header: sortableHeader("Ед. изм."), sortFn: "text" }),
 ]);
 
-export function StockPage({ canWrite }: { canWrite: boolean }) {
+export function StockPage({
+  canWrite,
+  onOpenHistory,
+  onHeaderActions,
+}: {
+  canWrite: boolean;
+  onOpenHistory: (target: { itemId: number; itemName: string; baseCode: string }) => void;
+  onHeaderActions: (actions: ReactNode) => void;
+}) {
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<StockRow[] | null>(null);
   const [error, setError] = useState("");
@@ -37,6 +47,83 @@ export function StockPage({ canWrite }: { canWrite: boolean }) {
   const [importError, setImportError] = useState("");
   const [importPicking, setImportPicking] = useState(false);
   const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    onHeaderActions(
+      <div className="ml-auto flex items-center gap-2">
+        {canWrite ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon"
+                disabled={importPicking}
+                aria-busy={importPicking}
+                aria-label={importPicking ? "Выбираю файл импорта" : "Импорт остатков"}
+                onClick={() => void startImport()}
+              >
+                {importPicking ? <Spinner /> : <Upload aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{importPicking ? "Выбираю файл импорта" : "Импорт остатков"}</TooltipContent>
+          </Tooltip>
+        ) : null}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Экспорт остатков в Excel"
+              onClick={() => {
+                void (async () => {
+                  const result = await window.lto.exportStockExcel();
+                  if (!result.ok) {
+                    setDone("");
+                    setError(result.message);
+                    return;
+                  }
+                  if (!result.cancelled) {
+                    setError("");
+                    setDone(result.message);
+                  }
+                })();
+              }}
+            >
+              <FileSpreadsheet aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Экспорт остатков в Excel</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Экспорт остатков в PDF"
+              onClick={() => {
+                void (async () => {
+                  const result = await window.lto.exportStockPdf();
+                  if (!result.ok) {
+                    setDone("");
+                    setError(result.message);
+                    return;
+                  }
+                  if (!result.cancelled) {
+                    setError("");
+                    setDone(result.message);
+                  }
+                })();
+              }}
+            >
+              <FileText aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Экспорт остатков в PDF</TooltipContent>
+        </Tooltip>
+      </div>,
+    );
+    return () => onHeaderActions(null);
+  }, [canWrite, importPicking, onHeaderActions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,64 +219,32 @@ export function StockPage({ canWrite }: { canWrite: boolean }) {
       </Field>
       <Notice tone="ok" text={done} />
       <Notice tone="bad" text={error} />
-      <div className="toolbar">
-        {canWrite ? (
-          <Button variant="outline" disabled={importPicking} aria-busy={importPicking} onClick={() => void startImport()}>
-            {importPicking ? <Spinner /> : null}
-            {importPicking ? "Выбираю файл..." : "Импорт остатков"}
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          onClick={() => {
-            void (async () => {
-              const result = await window.lto.exportStockExcel();
-              if (!result.ok) {
-                setDone("");
-                setError(result.message);
-                return;
-              }
-              if (!result.cancelled) {
-                setError("");
-                setDone(result.message);
-              }
-            })();
-          }}
-        >
-          Экспорт остатков в Excel
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => {
-            void (async () => {
-              const result = await window.lto.exportStockPdf();
-              if (!result.ok) {
-                setDone("");
-                setError(result.message);
-                return;
-              }
-              if (!result.cancelled) {
-                setError("");
-                setDone(result.message);
-              }
-            })();
-          }}
-        >
-          Экспорт остатков в PDF
-        </Button>
-      </div>
       {rows == null ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner /> Чтение остатков
         </p>
       ) : null}
       {rows != null ? (
-        <div className="table-wrap">
+        <div className="table-wrap stock-table-frame border border-border rounded-md">
           <DataTable
             columns={stockColumns}
             data={rows}
             getRowId={(row) => String(row.itemId)}
+            rowActionDivider={false}
             emptyText={error ? "" : "Нет остатков."}
+            renderRowAction={(row) => (
+              <Button
+                type="button"
+                variant="rowAction"
+                size="sm"
+                aria-label={`История перемещений: ${row.itemName}`}
+                onClick={() =>
+                  onOpenHistory({ itemId: row.itemId, itemName: row.itemName, baseCode: row.baseCode })
+                }
+              >
+                История
+              </Button>
+            )}
           />
         </div>
       ) : null}

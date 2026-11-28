@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
 import { JOURNAL_EXPORT_ROW_LIMIT } from "../shared/journal";
+import type { Role } from "../shared/ipc";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,6 +34,7 @@ import {
 } from "./parityHarness";
 import { openReadOnlyDatabase, openWritableDatabase } from "./openDatabase";
 import type { DatabaseSnapshot } from "./openDatabase";
+import { readOverview } from "./overview";
 import {
   NomenclatureError,
   applyNomenclatureSteps,
@@ -47,13 +49,14 @@ import {
 } from "./nomenclature";
 import {
   ReadQueryError,
+  listItemHistory,
   listJournal,
   listStock,
   listUnits,
   loginWithDatabase,
   mismatchMessage,
   userCount,
-  type PythonDump,
+  type ReadExpect,
 } from "./readModel";
 import {
   PersonError,
@@ -122,7 +125,9 @@ import {
   writeCardsPdf,
 } from "./cardsPdf";
 import { summaryCard, summaryProjection } from "./summary";
+import { AttachmentError, addAttachments, listAttachments, readAttachment } from "./attachments";
 import { SessionError, assertCanWrite, clearSession, currentSession, establishSession, requireSession } from "./session";
+import { clearBootSession, restoreBootSession, saveBootSession } from "./storedSession";
 import { UserError, addUser, createFirstUser, listUsers } from "./users";
 import { importNomenclature, nomenclatureImportMessage } from "./nomenclatureImport";
 import { importNorms, normsImportMessage } from "./normsImport";
@@ -162,6 +167,36 @@ function windowDatabasePath(): string {
     return fromEnv;
   }
   return livePaths()[0] ?? "";
+}
+
+const sessionCipher = {
+  available: safeStorage.isEncryptionAvailable(),
+  encrypt: (value: string) => safeStorage.encryptString(value),
+  decrypt: (value: Buffer) => safeStorage.decryptString(value),
+};
+
+function sessionFilePath(): string {
+  return path.join(app.getPath("userData"), "lto-session.json");
+}
+
+function currentBootId(): number {
+  return Math.floor((Date.now() - os.uptime() * 1000) / 1000);
+}
+
+function persistSession(role: Role): void {
+  try {
+    saveBootSession(sessionFilePath(), role, windowDatabasePath(), currentBootId(), sessionCipher);
+  } catch (error) {
+    logLto(error);
+  }
+}
+
+function restoreSession(): Role | null {
+  const role = restoreBootSession(sessionFilePath(), windowDatabasePath(), currentBootId(), sessionCipher);
+  if (role) {
+    establishSession(role);
+  }
+  return role;
 }
 
 function readGate(dbPath: string | undefined): GateResult {
@@ -215,7 +250,7 @@ function runCompare(): CheckResult {
   let opened: Database.Database | null = null;
   try {
     opened = openReadOnlyDatabase(dbPath, livePaths()).db;
-    const dump = JSON.parse(fs.readFileSync(expectFile, "utf8")) as PythonDump;
+    const dump = JSON.parse(fs.readFileSync(expectFile, "utf8")) as ReadExpect;
     const message = mismatchMessage(opened, dump);
     return message ? { ok: false, message } : { ok: true };
   } catch (error) {
@@ -668,7 +703,7 @@ async function runParityPdfCheck(): Promise<CheckResult> {
   }
   try {
     const info = await readPdf(pdfPath);
-    const headers = kind === "journal" ? JOURNAL_PDF_HEADERS : STOCK_PDF_HEADERS;
+    const headers = kind === "journal" ? JOURNAL_PDF_HEADERS : kind === "stock" ? STOCK_PDF_HEADERS : [];
     const problem = checkPdf(info, headers);
     if (problem) {
       return { ok: false, message: `PDF не подходит: ${problem}` };
@@ -783,7 +818,7 @@ async function runParityImportCheck(): Promise<CheckResult> {
       }
 
       if (kind === "personnel" || kind === "stock") {
-        const books = (command.books ?? []).map((name) => path.join(folder, name));
+        const books = (command.books ?? []).map((name) => path.isAbsolute(name) ? name : path.join(folder, name));
         const expected =
           kind === "personnel"
             ? await expectPersonnelImport(dbPath, books, folder)
@@ -862,7 +897,8 @@ async function runParityImportCheck(): Promise<CheckResult> {
     }
   } catch (error) {
     logLto(error);
-    return { ok: false, message: "Импорт не проверен." };
+    const detail = error instanceof Error ? `: ${error.message}` : "";
+    return { ok: false, message: `Импорт не проверен${detail}.` };
   } finally {
     opened?.close();
   }
@@ -1348,6 +1384,28 @@ function textField(payload: unknown, key: string): string {
 }
 
 function registerIpc(): void {
+  ipcMain.handle("lto:minimizeWindow", (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.minimize();
+  });
+  ipcMain.handle("lto:toggleWindowMaximize", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) {
+      return false;
+    }
+    if (win.isMaximized()) {
+      win.unmaximize();
+    } else {
+      win.maximize();
+    }
+    return win.isMaximized();
+  });
+  ipcMain.handle("lto:isWindowMaximized", (event) => {
+    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
+  });
+  ipcMain.handle("lto:closeWindow", (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close();
+  });
+
   ipcMain.handle("lto:getDatabaseGate", () => {
     let needsFirstUser = false;
     if (gate.ok && database) {
@@ -1365,6 +1423,8 @@ function registerIpc(): void {
     };
   });
 
+  ipcMain.handle("lto:getStoredSession", () => restoreSession());
+
   ipcMain.handle("lto:login", (_event, payload: unknown) => {
     if (!database || !gate.ok) {
       return { ok: false, message: gate.ok ? "База не открыта." : gate.message };
@@ -1376,6 +1436,7 @@ function registerIpc(): void {
         return result;
       }
       establishSession(result.role);
+      persistSession(result.role);
       return result;
     } catch (error) {
       logLto(error);
@@ -1396,6 +1457,7 @@ function registerIpc(): void {
         textField(payload, "password2"),
       );
       establishSession("учёт");
+      persistSession("учёт");
       return { ok: true as const, role: "учёт" as const };
     } catch (error) {
       if (error instanceof UserError) {
@@ -1427,11 +1489,34 @@ function registerIpc(): void {
 
   ipcMain.handle("lto:logout", () => {
     clearSession();
+    try {
+      clearBootSession(sessionFilePath());
+    } catch (error) {
+      logLto(error);
+    }
     return { ok: true as const };
   });
 
+  ipcMain.handle("lto:overview", (_event, payload: unknown) =>
+    withRead((db) => ({ ok: true as const, data: readOverview(db, journalQueryFrom(payload)) })),
+  );
+
   ipcMain.handle("lto:listStock", (_event, payload: unknown) =>
     withRead((db) => ({ ok: true as const, rows: listStock(db, textField(payload, "search")) })),
+  );
+
+  ipcMain.handle("lto:itemHistory", (_event, payload: unknown) =>
+    withRead((db) => {
+      const itemId = numberField(payload, "itemId");
+      if (itemId == null) {
+        return { ok: false as const, message: "Выберите позицию." };
+      }
+      const variantId = numberField(payload, "variantId");
+      return {
+        ok: true as const,
+        ...listItemHistory(db, itemId, variantId),
+      };
+    }),
   );
 
   ipcMain.handle("lto:listUnits", () => withRead((db) => ({ ok: true as const, units: listUnits(db) })));
@@ -1948,6 +2033,31 @@ function registerIpc(): void {
     }),
   );
 
+  ipcMain.handle("lto:listJournalAttachments", (_event, payload: unknown) =>
+    withRead((db) => ({ ok: true as const, files: listAttachments(db, reverseTarget(payload)) })),
+  );
+
+  ipcMain.handle("lto:addJournalAttachments", async (_event, payload: unknown) => {
+    const target = reverseTarget(payload);
+    try {
+      const picked = await dialog.showOpenDialog({
+        properties: ["openFile", "multiSelections"],
+        filters: [{ name: "Скан PDF или JPG", extensions: ["pdf", "jpg", "jpeg"] }],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: true as const, cancelled: true, added: 0, skipped: 0, files: [] };
+      }
+      return withAttachments((db) => ({ ok: true as const, cancelled: false, ...addAttachments(db, target, picked.filePaths) }));
+    } catch (error) {
+      logLto(error);
+      return { ok: false as const, message: "Не удалось выбрать сканы." };
+    }
+  });
+
+  ipcMain.handle("lto:journalAttachmentContent", (_event, payload: unknown) =>
+    withRead((db) => ({ ok: true as const, file: readAttachment(db, numberField(payload, "id") ?? 0) })),
+  );
+
   ipcMain.handle("lto:journalOperation", (_event, payload: unknown) =>
     withRead((db) => ({
       ok: true as const,
@@ -2410,6 +2520,22 @@ function withWrite<T>(run: (db: Database.Database) => T): T | { ok: false; messa
   }
 }
 
+function withAttachments<T>(run: (db: Database.Database) => T): T | { ok: false; message: string } {
+  try {
+    assertCanWrite();
+    if (!database) {
+      return { ok: false, message: "База не открыта." };
+    }
+    return run(database);
+  } catch (error) {
+    if (error instanceof SessionError || error instanceof AttachmentError) {
+      return { ok: false, message: error.message };
+    }
+    logLto(error);
+    return { ok: false, message: "Не удалось добавить сканы." };
+  }
+}
+
 function withRead<T>(read: (db: Database.Database) => T): T | { ok: false; message: string } {
   try {
     requireSession();
@@ -2418,7 +2544,7 @@ function withRead<T>(read: (db: Database.Database) => T): T | { ok: false; messa
     }
     return read(database);
   } catch (error) {
-    if (error instanceof SessionError || error instanceof ReadQueryError) {
+    if (error instanceof SessionError || error instanceof ReadQueryError || error instanceof AttachmentError) {
       return { ok: false, message: error.message };
     }
     logLto(error);
@@ -2428,12 +2554,14 @@ function withRead<T>(read: (db: Database.Database) => T): T | { ok: false; messa
 
 function createWindow(): void {
   const win = new BrowserWindow({
-    width: 1100,
-    height: 720,
-    minWidth: 900,
-    minHeight: 580,
+    width: 1280,
+    height: 800,
+    minWidth: 1280,
+    minHeight: 800,
     show: false,
-    title: "ЛТО — Складской учёт",
+    frame: false,
+    autoHideMenuBar: true,
+    title: "ЛТО",
     icon: app.isPackaged
       ? path.join(process.resourcesPath, "icon.ico")
       : path.join(app.getAppPath(), "resources", "icon.ico"),
@@ -2444,6 +2572,9 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+  win.removeMenu();
+  win.on("maximize", () => win.webContents.send("lto:windowMaximizedChange", true));
+  win.on("unmaximize", () => win.webContents.send("lto:windowMaximizedChange", false));
   win.on("ready-to-show", () => win.show());
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL);

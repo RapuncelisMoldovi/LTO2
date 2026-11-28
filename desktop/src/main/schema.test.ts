@@ -28,6 +28,7 @@ const EXPECTED_TABLES = [
   "person_issues",
   "personnel",
   "posting_files",
+  "posting_attachments",
   "stock_qty",
   "stock_serial",
   "supply_norms",
@@ -68,12 +69,25 @@ test("повторное применение схемы ничего не ло�
   try {
     applySchema(db, loginKey);
     db.prepare("INSERT INTO units(name) VALUES ('Склад-1')").run();
+    db.prepare(
+      "INSERT INTO users(login, login_key, password_hash, salt, role) VALUES (?, ?, 'x', 'y', 'учёт')",
+    ).run("Пользователь", loginKey("Пользователь"));
     const before = db.prepare("SELECT COUNT(*) AS c FROM units").get() as { c: number };
+    const beforeSequence = db
+      .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'units'")
+      .get() as { seq: number };
+    const beforeChanges = db.prepare("SELECT total_changes() AS value").get() as { value: number };
     const result = applySchema(db, loginKey);
     assert.equal(result.from, SCHEMA_VERSION);
     assert.equal(result.to, SCHEMA_VERSION);
     const after = db.prepare("SELECT COUNT(*) AS c FROM units").get() as { c: number };
     assert.equal(Number(after.c), Number(before.c));
+    const afterSequence = db
+      .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'units'")
+      .get() as { seq: number };
+    assert.equal(Number(afterSequence.seq), Number(beforeSequence.seq));
+    const afterChanges = db.prepare("SELECT total_changes() AS value").get() as { value: number };
+    assert.equal(Number(afterChanges.value), Number(beforeChanges.value));
     const kept = db.prepare("SELECT name FROM units WHERE name = 'Склад-1'").get();
     assert.ok(kept != null);
   } finally {

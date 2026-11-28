@@ -14,7 +14,7 @@ import { addWorkOrder, addWorkOrderItem, postBasket } from "./posting";
 /**
  * Подготовка баз для сверки.
  *
- * Набор данных повторяет прежнюю сверку с Python: те же изделия, те же
+ * Набор данных повторяет прежнюю сверку: те же изделия, те же
  * проводки, те же наряды, те же люди. Снимок состояния должен совпасть
  * с эталоном, который сняла прежняя программа.
  */
@@ -692,23 +692,16 @@ export function cardsBaseline(db: Database.Database, kind: "full" | "plain" | "a
  * встречается в тестовых книгах.
  */
 export function importBaseline(db: Database.Database): void {
-  const item = makeItem(db, "Запас", "4400000601", "qty");
-  db.prepare(
-    "INSERT INTO variants(item_id, size_name, full_code) VALUES (?, 'Без размера', '4400000601')",
-  ).run(item.itemId);
+  makeItem(db, "Запас", "4400000601", "qty");
 }
 
 /** База для сверки импорта серийных остатков. */
 export function stockImportBaseline(db: Database.Database): { unitId: number; docName: string } {
   const unitId = addUnit(db, "Цех");
-  const serial = makeItem(db, "Куртка", "1000000001", "serial");
-  db.prepare(
-    "INSERT INTO variants(item_id, size_name, full_code) VALUES (?, 'без размера', '1000000001')",
-  ).run(serial.itemId);
-  const qty = makeItem(db, "Ведро", "1000000002", "qty");
-  db.prepare(
-    "INSERT INTO variants(item_id, size_name, full_code) VALUES (?, 'без размера', '1000000002')",
-  ).run(qty.itemId);
+  const serial = addItem(db, "Куртка", "1000000001", "шт", "serial", "лётное снаряжение");
+  addVariant(db, serial, "без размера", "1000000001", "serial");
+  const qty = addItem(db, "Ведро", "1000000002", "шт", "qty", "лётное снаряжение");
+  addVariant(db, qty, "без размера", "1000000002", "qty");
   return { unitId, docName: "Импорт остатков" };
 }
 

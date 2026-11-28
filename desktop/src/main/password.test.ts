@@ -3,14 +3,14 @@ import test from "node:test";
 import { hashPassword, passwordMatches } from "./password";
 
 /**
- * Эталон - результат Python hashlib.pbkdf2_hmac("sha256", ..., 200000)
- * из database.py. Значение зафиксировано, чтобы тест не зависел от
- * Python в среде.
+ * Эталон - результат pbkdf2_hmac("sha256", ..., 200000) из прежней
+ * программы. Значение зафиксировано, чтобы тест не зависел от
+ * посторонних программ.
  */
 const saltHex = "00112233445566778899aabbccddeeff";
 const expectedHex = "e81cf043e0228ca2a2382685862797e8926259a7a898b567f561755268211afe";
 
-test("PBKDF2 совпадает с hashlib Python", () => {
+test("PBKDF2 совпадает с эталоном", () => {
   const actual = hashPassword("parol-1234", Buffer.from(saltHex, "hex"));
   assert.equal(actual, expectedHex);
 });

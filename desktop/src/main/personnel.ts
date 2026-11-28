@@ -211,7 +211,7 @@ export function listPersonnel(db: Database.Database, search: string, includeExcl
   const text = search.trim();
   if (text) {
     where.push(
-      "(py_lower(last_name) LIKE py_lower(?) OR py_lower(first_name) LIKE py_lower(?) OR py_lower(patronymic) LIKE py_lower(?) OR py_lower(rank) LIKE py_lower(?) OR py_lower(subdivision) LIKE py_lower(?))",
+      "(lower_text(last_name) LIKE lower_text(?) OR lower_text(first_name) LIKE lower_text(?) OR lower_text(patronymic) LIKE lower_text(?) OR lower_text(rank) LIKE lower_text(?) OR lower_text(subdivision) LIKE lower_text(?))",
     );
     const like = `%${text}%`;
     params.push(like, like, like, like, like);
@@ -222,7 +222,7 @@ export function listPersonnel(db: Database.Database, search: string, includeExcl
               clothing_size, footwear, headwear, status
        FROM personnel
        WHERE ${where.join(" AND ")}
-       ORDER BY status ASC, py_lower(last_name), py_lower(first_name)`,
+       ORDER BY status ASC, lower_text(last_name), lower_text(first_name)`,
     )
     .all(...params) as Array<Record<string, unknown>>;
   return rows.map((row) => ({

@@ -5,6 +5,8 @@ import {
   createFilteredRowModel,
   createSortedRowModel,
   filterFn_includesString,
+  rowExpandingFeature,
+  rowSelectionFeature,
   rowSortingFeature,
   sortFn_alphanumeric,
   tableFeatures,
@@ -17,8 +19,11 @@ export const sortFnRu = constructSortFn({
 });
 
 export const features = tableFeatures({
+  columnMeta: {} as { width?: number },
   columnFilteringFeature,
   columnVisibilityFeature,
+  rowExpandingFeature,
+  rowSelectionFeature,
   rowSortingFeature,
   filteredRowModel: createFilteredRowModel(),
   sortedRowModel: createSortedRowModel(),
