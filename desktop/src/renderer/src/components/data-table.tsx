@@ -191,15 +191,10 @@ export function DataTable<TData extends RowData>({
                 </TableCell>
               ) : null}
             </TableRow>
-            {hasDetails && row.getCanExpand() ? (
-              <TableRow
-                id={`row-${row.id}-details`}
-                className={`${row.getIsExpanded() ? "border-b" : "border-0"} hover:bg-transparent`}
-              >
+            {hasDetails && row.getCanExpand() && row.getIsExpanded() ? (
+              <TableRow id={`row-${row.id}-details`} className="border-b hover:bg-transparent">
                 <TableCell colSpan={columnCount} className="p-0">
-                  <div hidden={!row.getIsExpanded()} aria-hidden={!row.getIsExpanded()} inert={!row.getIsExpanded()}>
-                    {renderRowDetails?.(row.original)}
-                  </div>
+                  {renderRowDetails?.(row.original)}
                 </TableCell>
               </TableRow>
             ) : null}
