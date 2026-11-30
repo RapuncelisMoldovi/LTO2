@@ -7,7 +7,7 @@ import {
   journalHint,
   type JournalLine,
 } from "../shared/journal";
-import type { ItemHistoryRow, ItemHistoryVariant, Role, StockRow, UnitOption } from "../shared/ipc";
+import type { ItemHistoryRow, ItemHistoryVariant, Role, StockRow, StockTableRow, StockVariantRow, UnitOption } from "../shared/ipc";
 import { loginKey } from "./loginKey";
 import { passwordMatches } from "./password";
 import { lowerText } from "./lowerText";
@@ -275,8 +275,9 @@ export function stockSheetRows(db: Database.Database): Array<Array<string | numb
   ]);
 }
 
-const STOCK_DETAIL_SQL = `
+const STOCK_VARIANT_SQL = `
 SELECT
+    v.item_id,
     v.id AS variant_id,
     v.full_code,
     v.size_name,
@@ -303,6 +304,10 @@ SELECT
     END AS stock_cat2
 FROM variants v
 JOIN items i ON v.item_id = i.id
+`;
+
+const STOCK_DETAIL_SQL = `
+${STOCK_VARIANT_SQL}
 WHERE v.item_id = ?
 ORDER BY v.size_name COLLATE NOCASE
 `;
@@ -314,6 +319,8 @@ type StockDetailRow = {
   stock_cat1: number;
   stock_cat2: number;
 };
+
+type StockVariantSqlRow = StockDetailRow & { item_id: number };
 
 export function stockPdfBlocks(db: Database.Database): Array<{ item: string[]; sizes: string[][] }> {
   const items = db.prepare(STOCK_SQL).all() as StockSqlRow[];
@@ -347,6 +354,31 @@ export function listStock(db: Database.Database, search: string): StockRow[] {
   }
   const visible = new Set(searchStockIds(db, text));
   return rows.filter((row) => visible.has(row.itemId)).map(toStockRow);
+}
+
+export function listStockTable(db: Database.Database, search: string): StockTableRow[] {
+  const items = listStock(db, search);
+  if (items.length === 0) {
+    return [];
+  }
+  const visible = new Set(items.map((item) => item.itemId));
+  const variants = db.prepare(`${STOCK_VARIANT_SQL} ORDER BY v.item_id, v.size_name COLLATE NOCASE`).all() as StockVariantSqlRow[];
+  const grouped = new Map<number, StockVariantRow[]>();
+  for (const row of variants) {
+    const itemId = Number(row.item_id);
+    if (!visible.has(itemId)) {
+      continue;
+    }
+    const list = grouped.get(itemId) ?? [];
+    list.push({
+      fullCode: asText(row.full_code),
+      sizeName: asText(row.size_name),
+      stockCat1: Number(row.stock_cat1 ?? 0),
+      stockCat2: Number(row.stock_cat2 ?? 0),
+    });
+    grouped.set(itemId, list);
+  }
+  return items.map((item) => ({ ...item, variants: grouped.get(item.itemId) ?? [] }));
 }
 
 function toStockRow(row: StockParityRow): StockRow {

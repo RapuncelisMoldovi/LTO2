@@ -52,6 +52,7 @@ import {
   listItemHistory,
   listJournal,
   listStock,
+  listStockTable,
   listUnits,
   loginWithDatabase,
   mismatchMessage,
@@ -1502,7 +1503,7 @@ function registerIpc(): void {
   );
 
   ipcMain.handle("lto:listStock", (_event, payload: unknown) =>
-    withRead((db) => ({ ok: true as const, rows: listStock(db, textField(payload, "search")) })),
+    withRead((db) => ({ ok: true as const, rows: listStockTable(db, textField(payload, "search")) })),
   );
 
   ipcMain.handle("lto:itemHistory", (_event, payload: unknown) =>

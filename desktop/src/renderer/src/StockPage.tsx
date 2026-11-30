@@ -12,19 +12,26 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { StockRow, UnitOption } from "../../shared/ipc";
+import type { StockTableRow, UnitOption } from "../../shared/ipc";
 import { DataTable, sortableHeader } from "./components/data-table";
 import { type DataTableFeatures } from "./components/data-table-features";
 import { Choice, Field, Notice } from "./fields";
 
-const stockColumn = createColumnHelper<DataTableFeatures, StockRow>();
+const stockColumn = createColumnHelper<DataTableFeatures, StockTableRow>();
 const stockColumns = stockColumn.columns([
-  stockColumn.accessor("baseCode", { header: sortableHeader("Н/Н (базовый)"), sortFn: "alphanumeric" }),
+  stockColumn.accessor("baseCode", { header: sortableHeader("Н/Н (базовый)"), sortFn: "alphanumeric", meta: { width: 176 } }),
   stockColumn.accessor("itemName", { header: sortableHeader("Название"), sortFn: "text" }),
-  stockColumn.accessor("stockCat1", { header: sortableHeader("Новое"), sortFn: "alphanumeric" }),
-  stockColumn.accessor("stockCat2", { header: sortableHeader("Б/у"), sortFn: "alphanumeric" }),
-  stockColumn.accessor("uom", { header: sortableHeader("Ед. изм."), sortFn: "text" }),
+  stockColumn.accessor("stockCat1", { header: sortableHeader("Новое"), sortFn: "alphanumeric", meta: { width: 96 } }),
+  stockColumn.accessor("stockCat2", { header: sortableHeader("Б/у"), sortFn: "alphanumeric", meta: { width: 96 } }),
+  stockColumn.accessor("uom", { header: sortableHeader("Ед. изм."), sortFn: "text", meta: { width: 112 } }),
 ]);
+const stockVariantGrid = "grid grid-cols-[2rem_11rem_minmax(0,1fr)_6rem_6rem_7rem_6rem] items-center";
+
+function visibleStockVariants(row: StockTableRow) {
+  return row.variants.filter(
+    (variant) => variant.stockCat1 + variant.stockCat2 > 0 && variant.sizeName.trim().toLowerCase() !== "без размера",
+  );
+}
 
 export function StockPage({
   canWrite,
@@ -36,7 +43,7 @@ export function StockPage({
   onHeaderActions: (actions: ReactNode) => void;
 }) {
   const [search, setSearch] = useState("");
-  const [rows, setRows] = useState<StockRow[] | null>(null);
+  const [rows, setRows] = useState<StockTableRow[] | null>(null);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
@@ -229,8 +236,39 @@ export function StockPage({
           <DataTable
             columns={stockColumns}
             data={rows}
+            className="table-fixed [&_thead_th:last-child]:w-24"
             getRowId={(row) => String(row.itemId)}
             rowActionDivider={false}
+            detailsLabel="Размеры"
+            getRowCanExpand={(row) => visibleStockVariants(row.original).length > 0}
+            renderRowDetails={(row) => (
+              <div className="py-3">
+                <section aria-label={`Размеры: ${row.itemName}`} className="text-muted-foreground">
+                  <div className={`${stockVariantGrid} border-b py-2 text-xs`}>
+                    <span aria-hidden="true" />
+                    <span className="px-2">Н/Н (полный)</span>
+                    <span className="px-2">Название и размер</span>
+                    <span className="px-2">Новое</span>
+                    <span className="px-2">Б/у</span>
+                    <span className="px-2">Ед. изм.</span>
+                    <span aria-hidden="true" />
+                  </div>
+                  {visibleStockVariants(row).map((variant) => (
+                    <div key={variant.fullCode} className={`${stockVariantGrid} border-b py-1.5 last:border-0`}>
+                      <span aria-hidden="true" />
+                      <span className="truncate px-2 text-sm font-medium tabular-nums" title={variant.fullCode}>{variant.fullCode}</span>
+                      <span className="truncate px-2 text-sm" title={`${row.itemName}, ${variant.sizeName}`}>
+                        {row.itemName}<span className="ml-2">{variant.sizeName}</span>
+                      </span>
+                      <span className="px-2 text-sm tabular-nums">{variant.stockCat1}</span>
+                      <span className="px-2 text-sm tabular-nums">{variant.stockCat2}</span>
+                      <span className="px-2 text-sm">{row.uom}</span>
+                      <span aria-hidden="true" />
+                    </div>
+                  ))}
+                </section>
+              </div>
+            )}
             emptyText={error ? "" : "Нет остатков."}
             renderRowAction={(row) => (
               <Button

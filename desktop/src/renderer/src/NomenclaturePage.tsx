@@ -395,7 +395,7 @@ export function NomenclaturePage({
             getRowCanExpand={(row) => visibleVariants(row.original).length > 0}
             renderRowDetails={(item) => (
               <div className="py-3">
-                <section aria-label={`Размеры: ${item.name}`}>
+                <section aria-label={`Размеры: ${item.name}`} className="text-muted-foreground">
                   <div className={`${canWrite ? variantGridWithActions : variantGrid} border-b py-2 text-xs text-muted-foreground`}>
                     <span aria-hidden="true" />
                     <span className="px-2">Н/Н (полный)</span>

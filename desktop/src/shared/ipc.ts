@@ -23,9 +23,18 @@ export type StockRow = {
   stockCat2: number;
 };
 
+export type StockVariantRow = {
+  fullCode: string;
+  sizeName: string;
+  stockCat1: number;
+  stockCat2: number;
+};
+
+export type StockTableRow = StockRow & { variants: StockVariantRow[] };
+
 export type UnitOption = { id: number; name: string };
 
-export type StockResult = { ok: true; rows: StockRow[] } | { ok: false; message: string };
+export type StockResult = { ok: true; rows: StockTableRow[] } | { ok: false; message: string };
 
 export type UnitsResult = { ok: true; units: UnitOption[] } | { ok: false; message: string };
 
